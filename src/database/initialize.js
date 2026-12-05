@@ -9,6 +9,17 @@ import { jobRequirements, jobs } from "./jobData.js";
 import { foodItems } from "./foodData.js";
 import { medicalTreatments } from "./medicalData.js";
 import { SLEEP_LOCATIONS } from "./survivalSystem.js";
+import { BUSINESSES, getBusinessStatus } from "./businessData.js";
+import { getResidentWorldStatus } from "./npcScheduleData.js";
+import { formatClockTime, getWorldPeriod } from "./worldTime.js";
+import {
+  getNextWeatherChange,
+  getWeatherAt,
+  getWeatherById,
+  listWeatherActivities,
+} from "./weatherSystem.js";
+import { GOSSIP_CATALOG } from "./socialData.js";
+import { getAvailableGossip } from "./socialSystem.js";
 
 export { dialogueOptions, quest } from "./storyData.js";
 export { clues, connections, locations, residents } from "./worldData.js";
@@ -34,7 +45,7 @@ function staticWorldRows() {
     location.id,
     location.name,
     location.type,
-    `${location.name} in a quiet provincial barangay.`,
+    location.description,
   ]);
   const connectionRows = connections.flatMap(([from, to]) => [
     [from, to],
@@ -99,8 +110,20 @@ function seedPublicDatabase(queryDb) {
 
 function availableDialogueOptions(state) {
   if (state.activeConversation === null) return [];
+  const presence = getResidentWorldStatus(state.activeConversation, state.minutes);
+  if (presence.locationId !== state.character.locationId || !presence.isAvailable) return [];
   return dialogueOptions.filter((option) => {
     if (option.resident_id !== state.activeConversation) return false;
+    const relationship = state.relationships.find((entry) =>
+      entry.residentId === option.resident_id);
+    if (
+      Number.isInteger(option.minimumRelationship) &&
+      (relationship?.score ?? 0) < option.minimumRelationship
+    ) return false;
+    if (
+      option.availablePeriods &&
+      !option.availablePeriods.includes(getWorldPeriod(state.minutes))
+    ) return false;
     if (option.option_key === "MARIA_PACKAGE") {
       return state.quest.status === "active" && state.quest.stage === 0;
     }
@@ -122,24 +145,88 @@ export function syncPublicDatabase(queryDb, state) {
     transactionOpen = true;
     [
       "residents",
+      "world_clock",
+      "weather_status",
+      "weather_activity_status",
+      "resident_status",
+      "business_status",
       "clues",
       "quest_objectives",
       "dialogue_options",
+      "my_relationships",
+      "available_gossip",
+      "my_gossip",
       "player_status",
       "conversation_history",
       "shop_inventory",
       "inventory",
     ].forEach((table) => queryDb.run(`DELETE FROM ${table}`));
 
+    const residentStatuses = residents.map((person) => ({
+      person,
+      presence: getResidentWorldStatus(person.id, state.minutes),
+    }));
     insertRows(queryDb, "INSERT INTO residents VALUES (?, ?, ?, ?, ?, ?)",
-      residents.filter((person) => person.location_id === state.character.locationId).map((person) => [
+      residentStatuses.filter(({ presence }) => presence.locationId === state.character.locationId).map(({ person, presence }) => [
         person.id,
         person.name,
         person.occupation,
         person.personality,
-        person.location_id,
+        presence.locationId,
         person.basic_dialogue,
       ]));
+    seedTable(queryDb, `INSERT INTO world_clock (day, minutes, time_text, period)
+      VALUES (?, ?, ?, ?)`, [[
+      state.day,
+      state.minutes,
+      formatClockTime(state.minutes),
+      getWorldPeriod(state.minutes),
+    ]]);
+    const weather = getWeatherAt(state.day, state.minutes);
+    const nextWeatherChange = getNextWeatherChange(state.day, state.minutes);
+    seedTable(queryDb, `INSERT INTO weather_status
+      (weather_id, display_name, description, visual_effects, next_change_day, next_change_minutes)
+      VALUES (?, ?, ?, ?, ?, ?)`, [[
+      weather.id,
+      weather.displayName,
+      weather.description,
+      weather.visualEffects,
+      nextWeatherChange.day,
+      nextWeatherChange.minutes,
+    ]]);
+    insertRows(queryDb, `INSERT INTO weather_activity_status
+      (action_type, location_id, location_name, activity, weather_available, reason)
+      VALUES (?, ?, ?, ?, ?, ?)`, listWeatherActivities(weather.id).map((activity) => [
+      activity.actionType,
+      activity.locationId,
+      locations.find((location) => location.id === activity.locationId).name,
+      activity.activity,
+      Number(activity.isAvailable),
+      activity.reason,
+    ]));
+    insertRows(queryDb, `INSERT INTO resident_status
+      (resident_id, name, occupation, location_id, location_name, activity, is_available)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`, residentStatuses.map(({ person, presence }) => [
+      person.id,
+      person.name,
+      person.occupation,
+      presence.locationId,
+      locations.find((location) => location.id === presence.locationId).name,
+      presence.activity,
+      Number(presence.isAvailable),
+    ]));
+    insertRows(queryDb, `INSERT INTO business_status
+      (location_id, business_name, operating_hours, is_open, status)
+      VALUES (?, ?, ?, ?, ?)`, BUSINESSES.map((business) => {
+      const current = getBusinessStatus(business.locationId, state.minutes);
+      return [
+        business.locationId,
+        business.name,
+        business.operatingHours,
+        Number(current.isOpen),
+        current.status,
+      ];
+    }));
     insertRows(queryDb, "INSERT INTO clues VALUES (?, ?, ?, ?)",
       clues.filter((clue) => state.discoveries.clueIds.includes(clue.id)).map((clue) => [
         clue.id,
@@ -161,6 +248,63 @@ export function syncPublicDatabase(queryDb, state) {
         option.prompt,
         option.option_key,
       ]));
+    const residentById = new Map(residents.map((resident) => [resident.id, resident]));
+    insertRows(queryDb, `INSERT INTO my_relationships
+      (resident_id, name, relationship_score, trust, friendship_status,
+       last_interaction_day, discovered_information_count)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`, state.relationships
+      .filter((relationship) => state.discoveries.residentIds.includes(relationship.residentId))
+      .map((relationship) => [
+      relationship.residentId,
+      residentById.get(relationship.residentId).name,
+      relationship.score,
+      relationship.trust,
+      relationship.friendshipStatus,
+      relationship.lastInteractionDay,
+      relationship.discoveredInfoIds.length,
+    ]));
+    insertRows(queryDb, `INSERT INTO available_gossip
+      (gossip_id, source_resident_id, source_name, category, title,
+       subject_resident_id, subject_name, reliability, discovery_status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, getAvailableGossip(state).map((gossip) => [
+      gossip.id,
+      gossip.sourceResidentId,
+      residentById.get(gossip.sourceResidentId).name,
+      gossip.category,
+      gossip.title,
+      gossip.subjectResidentId,
+      gossip.subjectResidentId === null
+        ? null
+        : residentById.get(gossip.subjectResidentId).name,
+      gossip.reliability,
+      "unknown",
+    ]));
+    insertRows(queryDb, `INSERT INTO my_gossip
+      (gossip_id, source_resident_id, source_name, category, title,
+       subject_resident_id, subject_name, content, reliability, verification_status,
+       heard_day, heard_minutes, verification_hint, questioned_resident_count)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    state.gossipDiscoveries.map((discovery) => {
+      const gossip = GOSSIP_CATALOG.find((entry) => entry.id === discovery.gossipId);
+      return [
+        gossip.id,
+        gossip.sourceResidentId,
+        residentById.get(gossip.sourceResidentId).name,
+        gossip.category,
+        gossip.title,
+        gossip.subjectResidentId,
+        gossip.subjectResidentId === null
+          ? null
+          : residentById.get(gossip.subjectResidentId).name,
+        gossip.content,
+        gossip.reliability,
+        discovery.status,
+        discovery.heardDay,
+        discovery.heardMinutes,
+        gossip.verificationHint,
+        discovery.questionedBy.length,
+      ];
+    }));
     seedTable(queryDb, `INSERT INTO player_status
       (player_name, health, hunger, energy, money, location_id, day, minutes, weather,
        illness_type, illness_severity, illness_minutes_remaining)
@@ -173,7 +317,7 @@ export function syncPublicDatabase(queryDb, state) {
       state.character.locationId,
       state.day,
       state.minutes,
-      state.weather,
+      getWeatherById(weather.id).displayName,
       state.illness?.type ?? null,
       state.illness?.severity ?? null,
       state.illness?.remainingMinutes ?? 0,
@@ -227,10 +371,24 @@ export async function initializeGameDatabase() {
         person.name,
         person.occupation,
         person.personality,
-        person.location_id,
+        person.usual_location_id,
         person.basic_dialogue,
       ]);
       seedTable(privateDb, "INSERT INTO residents VALUES (?, ?, ?, ?, ?, ?)", residentRows);
+      seedTable(privateDb, `INSERT INTO gossip_catalog
+        (gossip_id, source_resident_id, subject_resident_id, category, title, content,
+         reliability, minimum_relationship, minimum_trust)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, GOSSIP_CATALOG.map((gossip) => [
+        gossip.id,
+        gossip.sourceResidentId,
+        gossip.subjectResidentId,
+        gossip.category,
+        gossip.title,
+        gossip.content,
+        gossip.reliability,
+        gossip.minimumRelationship,
+        gossip.minimumTrust,
+      ]));
       const clueRows = clues.map((clue) => [clue.id, clue.name, clue.location_id, clue.description]);
       seedTable(privateDb, "INSERT INTO clues VALUES (?, ?, ?, ?)", clueRows);
 

@@ -25,6 +25,14 @@ import { jobRequirements, jobs } from "../src/database/jobData.js";
 import { foodItems, MAX_EAT_QUANTITY } from "../src/database/foodData.js";
 import { medicalTreatments } from "../src/database/medicalData.js";
 import { SLEEP_LOCATIONS } from "../src/database/survivalSystem.js";
+import {
+  getBusinessStatus,
+  isBusinessActionAvailable,
+  isBusinessOpenAt,
+} from "../src/database/businessData.js";
+import { getResidentWorldStatus, NPC_SCHEDULES } from "../src/database/npcScheduleData.js";
+import { getWorldPeriod, getWorldPeriodLabel } from "../src/database/worldTime.js";
+import { GOSSIP_CATALOG } from "../src/database/socialData.js";
 
 let SQL;
 const openDatabases = [];
@@ -59,13 +67,27 @@ function createDatabases(state = createInitialGameState()) {
     location.id,
     location.name,
     location.type,
-    `${location.name} in a quiet provincial barangay.`,
+    location.description,
   ]);
   const connectionRows = connections.flatMap(([from, to]) => [[from, to], [to, from]]);
   seed(privateDb, "INSERT INTO locations VALUES (?, ?, ?, ?)", locationRows);
   seed(privateDb, "INSERT INTO location_connections VALUES (?, ?)", connectionRows);
   seed(privateDb, "INSERT INTO residents VALUES (?, ?, ?, ?, ?, ?)", residents.map((person) => [
-    person.id, person.name, person.occupation, person.personality, person.location_id, person.basic_dialogue,
+    person.id, person.name, person.occupation, person.personality, person.usual_location_id, person.basic_dialogue,
+  ]));
+  seed(privateDb, `INSERT INTO gossip_catalog
+    (gossip_id, source_resident_id, subject_resident_id, category, title, content,
+     reliability, minimum_relationship, minimum_trust)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, GOSSIP_CATALOG.map((gossip) => [
+    gossip.id,
+    gossip.sourceResidentId,
+    gossip.subjectResidentId,
+    gossip.category,
+    gossip.title,
+    gossip.content,
+    gossip.reliability,
+    gossip.minimumRelationship,
+    gossip.minimumTrust,
   ]));
   seed(privateDb, "INSERT INTO clues VALUES (?, ?, ?, ?)", clues.map((clue) => [
     clue.id, clue.name, clue.location_id, clue.description,
@@ -165,6 +187,344 @@ function createDatabases(state = createInitialGameState()) {
   return { privateDb, queryDb };
 }
 
+describe("expanded barangay world", () => {
+  it("preserves original locations and provides a connected, non-duplicated 15-place graph", () => {
+    expect(locations.slice(0, 10).map(({ id }) => id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(locations.slice(10).map(({ id, name }) => [id, name])).toEqual([
+      [11, "Riverside"],
+      [12, "Church"],
+      [13, "Residential Area"],
+      [14, "Internet Café"],
+      [15, "Boarding House"],
+    ]);
+
+    const ids = new Set(locations.map(({ id }) => id));
+    const adjacency = new Map([...ids].map((id) => [id, new Set()]));
+    const uniqueEdges = new Set();
+    for (const [from, to] of connections) {
+      expect(ids.has(from)).toBe(true);
+      expect(ids.has(to)).toBe(true);
+      expect(from).not.toBe(to);
+      const key = `${Math.min(from, to)}:${Math.max(from, to)}`;
+      expect(uniqueEdges.has(key)).toBe(false);
+      uniqueEdges.add(key);
+      adjacency.get(from).add(to);
+      adjacency.get(to).add(from);
+    }
+
+    const reached = new Set([1]);
+    const queue = [1];
+    while (queue.length) {
+      for (const neighbor of adjacency.get(queue.shift())) {
+        if (reached.has(neighbor)) continue;
+        reached.add(neighbor);
+        queue.push(neighbor);
+      }
+    }
+    expect(reached).toEqual(ids);
+  });
+
+  it("keeps all map anchors in bounds and separated for readable rendering", () => {
+    for (const location of locations) {
+      expect(location.description.trim().length).toBeGreaterThan(0);
+      expect(location.x * 800).toBeGreaterThanOrEqual(50);
+      expect(location.x * 800).toBeLessThanOrEqual(750);
+      expect(location.y * 550).toBeGreaterThanOrEqual(45);
+      expect(location.y * 550).toBeLessThanOrEqual(490);
+    }
+    for (let first = 0; first < locations.length; first += 1) {
+      for (let second = first + 1; second < locations.length; second += 1) {
+        const dx = (locations[first].x - locations[second].x) * 800;
+        const dy = (locations[first].y - locations[second].y) * 550;
+        expect(Math.hypot(dx, dy)).toBeGreaterThanOrEqual(125);
+      }
+    }
+  });
+
+  it("gives all 18 residents a unique identity, valid usual location, and dialogue option", () => {
+    expect(residents).toHaveLength(18);
+    expect(new Set(residents.map(({ id }) => id)).size).toBe(residents.length);
+    expect(new Set(residents.map(({ name }) => name)).size).toBe(residents.length);
+    const locationIds = new Set(locations.map(({ id }) => id));
+    for (const resident of residents) {
+      expect(resident.name.trim().length).toBeGreaterThan(0);
+      expect(resident.occupation.trim().length).toBeGreaterThan(0);
+      expect(resident.personality.trim().length).toBeGreaterThan(0);
+      expect(resident.basic_dialogue.trim().length).toBeGreaterThan(0);
+      expect(locationIds.has(resident.usual_location_id)).toBe(true);
+      expect(dialogueOptions.some((option) => option.resident_id === resident.id)).toBe(true);
+    }
+    expect(new Set(dialogueOptions.map(({ id }) => id)).size).toBe(dialogueOptions.length);
+  });
+});
+
+describe("dynamic world clock, schedules, and public status", () => {
+  it.each([
+    [0, "night"],
+    [299, "night"],
+    [300, "morning"],
+    [719, "morning"],
+    [720, "afternoon"],
+    [1019, "afternoon"],
+    [1020, "evening"],
+    [1259, "evening"],
+    [1260, "night"],
+    [1439, "night"],
+  ])("maps minute %i to the %s period", (minutes, period) => {
+    expect(getWorldPeriod(minutes)).toBe(period);
+  });
+
+  it("schedules every resident by period and moves them deterministically", () => {
+    expect(NPC_SCHEDULES).toHaveLength(residents.length);
+    expect(getResidentWorldStatus(7, 600)).toMatchObject({
+      residentId: 7,
+      period: "morning",
+      locationId: 6,
+      isAvailable: true,
+    });
+    expect(getResidentWorldStatus(7, 1080)).toMatchObject({
+      residentId: 7,
+      period: "evening",
+      locationId: 5,
+      isAvailable: true,
+    });
+    expect(getResidentWorldStatus(6, 300)).toMatchObject({
+      locationId: 10,
+      isAvailable: false,
+    });
+    expect(getResidentWorldStatus(6, 480)).toMatchObject({
+      locationId: 10,
+      isAvailable: true,
+    });
+    for (const schedule of NPC_SCHEDULES) {
+      expect(Object.keys(schedule.periods)).toEqual(["morning", "afternoon", "evening", "night"]);
+      Object.values(schedule.periods).forEach((entry) => {
+        expect(locations.some((location) => location.id === entry.locationId)).toBe(true);
+        expect(typeof entry.activity).toBe("string");
+        expect(typeof entry.isAvailable).toBe("boolean");
+      });
+    }
+  });
+
+  it("exposes only current clock, resident presence, and business status through SQL", async () => {
+    const state = createInitialGameState();
+    state.day = 3;
+    state.minutes = 1430;
+    const databases = createDatabases(state);
+    const clockBefore = await runPlayerSql(
+      "SELECT day, minutes, time_text, period FROM world_clock",
+      state,
+      databases,
+    );
+    expect(clockBefore.result[0].values).toEqual([[3, 1430, "11:50 PM", "night"]]);
+    const weatherBefore = await runPlayerSql(
+      "SELECT weather_id, display_name, next_change_day, next_change_minutes FROM weather_status",
+      state,
+      databases,
+    );
+    expect(weatherBefore.result[0].values).toEqual([["SUNNY", "Sunny", 4, 0]]);
+    const weatherActivities = await runPlayerSql(
+      `SELECT location_name, weather_available
+       FROM weather_activity_status
+       ORDER BY location_id`,
+      state,
+      databases,
+    );
+    expect(weatherActivities.result[0].values).toEqual([
+      ["Public Market", 1],
+      ["Carinderia", 1],
+      ["Rice Farm", 1],
+      ["Barangay Health Center", 1],
+    ]);
+
+    const publicResidents = await runPlayerSql(
+      "SELECT resident_id, name, location_name, activity, is_available FROM resident_status ORDER BY resident_id",
+      state,
+      databases,
+    );
+    expect(publicResidents.result[0].values).toHaveLength(18);
+    expect(publicResidents.result[0].columns).toEqual([
+      "resident_id", "name", "location_name", "activity", "is_available",
+    ]);
+    expect(await runPlayerSql(
+      "SELECT business_name, operating_hours, status FROM business_status WHERE location_id = 10",
+      state,
+      databases,
+    )).toMatchObject({ result: [{ values: [["Barangay Health Center", "08:00-17:00", "Closed"]] }] });
+    await expect(runPlayerSql("SELECT illness_type FROM resident_status", state, databases))
+      .rejects.toThrow("no such column: illness_type");
+    await expect(runPlayerSql("SELECT * FROM npc_schedules", state, databases))
+      .rejects.toThrow("no such table: npc_schedules");
+    await expect(runPlayerSql(
+      "UPDATE resident_status SET location_id = 1",
+      state,
+      databases,
+    )).rejects.toThrow("Only SELECT");
+
+    const traveled = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('TRAVEL', 2)",
+      state,
+      databases,
+    );
+    expect(traveled.state).toMatchObject({ day: 4, minutes: 10 });
+    expect(databases.queryDb.exec("SELECT day, minutes, time_text, period FROM world_clock")[0].values)
+      .toEqual([[4, 10, "12:10 AM", "night"]]);
+    expect(databases.queryDb.exec(
+      "SELECT location_id FROM resident_status WHERE resident_id = 1",
+    )[0].values).toEqual([[13]]);
+    expect(getWorldPeriodLabel(300)).toBe("Morning");
+  });
+
+  it("blocks only Rice Farm work in rain or storms and preserves indoor work and care", async () => {
+    let farmState = createInitialGameState();
+    farmState.day = 3;
+    farmState.minutes = 720;
+    farmState.weather = "STORMY";
+    farmState.character.locationId = 8;
+    farmState = resolveAction("ACCEPT_JOB", 3, farmState).state;
+    const farmDatabases = createDatabases(farmState);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('WORK', 3)",
+      farmState,
+      farmDatabases,
+    )).rejects.toThrow("Rice Farm field work is paused during rain and storms");
+    expect(farmState).toMatchObject({
+      day: 3,
+      minutes: 720,
+      character: { money: 500, energy: 100 },
+      workSessions: [],
+    });
+    expect(farmDatabases.privateDb.exec("SELECT money FROM player_status")[0].values).toEqual([[500]]);
+    expect(farmDatabases.privateDb.exec("SELECT COUNT(*) FROM wage_payments")[0].values).toEqual([[0]]);
+    expect(farmDatabases.queryDb.exec(
+      "SELECT weather_available FROM weather_activity_status WHERE location_id = 8",
+    )[0].values).toEqual([[0]]);
+
+    let carinderiaState = createInitialGameState();
+    carinderiaState.day = 3;
+    carinderiaState.minutes = 720;
+    carinderiaState.weather = "STORMY";
+    carinderiaState.character.locationId = 7;
+    carinderiaState = resolveAction("ACCEPT_JOB", 2, carinderiaState).state;
+    const carinderiaDatabases = createDatabases(carinderiaState);
+    const work = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('WORK', 2)",
+      carinderiaState,
+      carinderiaDatabases,
+    );
+    expect(work.state.character.money).toBe(600);
+    expect(work.state.weather).toBe("STORMY");
+
+    let healthState = createInitialGameState();
+    healthState.day = 3;
+    healthState.minutes = 720;
+    healthState.weather = "STORMY";
+    healthState.character.locationId = 10;
+    healthState.character.health = 60;
+    const healthDatabases = createDatabases(healthState);
+    const treatment = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('MEDICAL_TREATMENT', 1)",
+      healthState,
+      healthDatabases,
+    );
+    expect(treatment.state.character.health).toBeGreaterThan(60);
+    expect(treatment.state.treatmentHistory).toHaveLength(1);
+  });
+
+  it("enforces business boundaries and requires a complete work session within hours", async () => {
+    expect(isBusinessOpenAt(2, 299)).toBe(false);
+    expect(isBusinessOpenAt(2, 300)).toBe(true);
+    expect(isBusinessOpenAt(2, 1259)).toBe(true);
+    expect(isBusinessOpenAt(2, 1260)).toBe(false);
+    expect(isBusinessOpenAt(7, 600)).toBe(false);
+    expect(isBusinessOpenAt(7, 660)).toBe(true);
+    expect(isBusinessOpenAt(7, 840)).toBe(false);
+    expect(isBusinessActionAvailable(6, "WORK", 900, 120)).toBe(true);
+    expect(isBusinessActionAvailable(6, "WORK", 930, 120)).toBe(false);
+    expect(getBusinessStatus(10, 480)).toMatchObject({ isOpen: true, status: "Open" });
+    expect(getBusinessStatus(10, 1020)).toMatchObject({ isOpen: false, status: "Closed" });
+
+    let state = createInitialGameState();
+    for (const locationId of [2, 5, 6]) state = resolveAction("TRAVEL", locationId, state).state;
+    state = resolveAction("ACCEPT_JOB", 1, state).state;
+    state.minutes = 930;
+    const databases = createDatabases(state);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('WORK', 1)",
+      state,
+      databases,
+    )).rejects.toThrow("not operating for the full work session");
+    expect(state.character.money).toBe(500);
+    expect(state.workSessions).toHaveLength(0);
+    expect(databases.privateDb.exec("SELECT COUNT(*) FROM wage_payments")[0].values[0][0]).toBe(0);
+  });
+
+  it("rejects store and treatment actions while their businesses are closed without changing state", async () => {
+    let storeState = resolveAction("TRAVEL", 2, createInitialGameState()).state;
+    storeState.minutes = 1260;
+    const storeDatabases = createDatabases(storeState);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('BUY_ITEM', 1)",
+      storeState,
+      storeDatabases,
+    )).rejects.toThrow("Sari-Sari Store is closed");
+    expect(storeState.character.money).toBe(500);
+    expect(storeState.inventory).toEqual([]);
+    expect(storeDatabases.privateDb.exec("SELECT stock FROM store_inventory WHERE product_id = 1")[0].values)
+      .toEqual([[30]]);
+
+    let healthState = createInitialGameState();
+    for (const locationId of [2, 3, 10]) {
+      healthState = resolveAction("TRAVEL", locationId, healthState).state;
+    }
+    healthState.minutes = 1020;
+    healthState.character.health = 60;
+    const healthDatabases = createDatabases(healthState);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('MEDICAL_TREATMENT', 1)",
+      healthState,
+      healthDatabases,
+    )).rejects.toThrow("Barangay Health Center is closed");
+    expect(healthState.character).toMatchObject({ health: 60, money: 500 });
+    expect(healthState.treatmentHistory).toEqual([]);
+    expect(healthDatabases.privateDb.exec("SELECT COUNT(*) FROM treatment_history")[0].values[0][0]).toBe(0);
+  });
+
+  it("requires the scheduled resident to be present and closes a conversation when they leave", async () => {
+    const staleMaria = createInitialGameState();
+    staleMaria.character.locationId = 2;
+    staleMaria.minutes = 1260;
+    staleMaria.activeConversation = 1;
+    const staleDatabases = createDatabases(staleMaria);
+    expect((await runPlayerSql("SELECT id FROM dialogue_options", staleMaria, staleDatabases))
+      .result[0].values).toEqual([]);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('DIALOGUE', 7)",
+      staleMaria,
+      staleDatabases,
+    )).rejects.toThrow("no longer available here");
+
+    const state = createInitialGameState();
+    state.character.locationId = 6;
+    state.minutes = 1015;
+    const databases = createDatabases(state);
+    const talk = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('TALK', 7)",
+      state,
+      databases,
+    );
+    expect(talk.state.minutes).toBe(1020);
+    expect(talk.state.activeConversation).toBeNull();
+    expect(databases.queryDb.exec("SELECT COUNT(*) FROM dialogue_options")[0].values[0][0]).toBe(0);
+    expect(databases.queryDb.exec(
+      "SELECT location_id FROM resident_status WHERE resident_id = 7",
+    )[0].values).toEqual([[5]]);
+
+    const wrongLocation = { ...state, minutes: 1080 };
+    expect(() => resolveAction("TALK", 7, wrongLocation)).toThrow("Rosa is at Barangay Plaza right now");
+  });
+});
+
 describe("SQL statement boundary", () => {
   it("parses a single real SQLite SELECT statement", async () => {
     await expect(parseSingleStatement("SELECT name FROM residents;")).resolves.toMatchObject({ type: "select" });
@@ -247,6 +607,11 @@ describe("SQL statement boundary", () => {
             [8, "Rice Farm"],
             [9, "Transport Terminal"],
             [10, "Barangay Health Center"],
+            [11, "Riverside"],
+            [12, "Church"],
+            [13, "Residential Area"],
+            [14, "Internet Café"],
+            [15, "Boarding House"],
           ],
         }],
       });
@@ -275,7 +640,7 @@ describe("SQL statement boundary", () => {
     const databases = createDatabases();
     await expect(runPlayerSql(statement, createInitialGameState(), databases))
       .rejects.toThrow("Only SELECT queries and validated player_actions are allowed.");
-    expect(databases.queryDb.exec("SELECT COUNT(*) FROM locations")[0].values[0][0]).toBe(10);
+    expect(databases.queryDb.exec("SELECT COUNT(*) FROM locations")[0].values[0][0]).toBe(15);
   });
 
   it("rejects PRAGMA, recursive CTEs, unsupported functions, and over-limit results", async () => {
@@ -596,13 +961,50 @@ describe("SQL statement boundary", () => {
     expect(databases.queryDb.exec("SELECT day, minutes, energy FROM player_status")[0].values[0])
       .toEqual([2, 340, 100]);
     expect(databases.queryDb.exec("SELECT location_id, location_name, cost_pesos FROM rest_locations")[0].values)
-      .toEqual([[1, "Player's House", 0]]);
+      .toEqual([
+        [1, "Player's House", 0],
+        [15, "Boarding House", 30],
+      ]);
     await expect(runPlayerSql(
       "INSERT INTO player_actions (action_type, target_id) VALUES ('SLEEP', 10)",
       response.state,
       databases,
     )).rejects.toThrow("not an approved place to sleep");
     expect(() => resolveAction("SLEEP", 1, response.state)).toThrow("fully rested");
+  });
+
+  it("supports paid boarding-house sleep and rejects it without money atomically", async () => {
+    const state = createInitialGameState();
+    state.character.locationId = 15;
+    state.character.energy = 50;
+    const databases = createDatabases(state);
+    const response = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('SLEEP', 15)",
+      state,
+      databases,
+    );
+    expect(response.state).toMatchObject({
+      character: { locationId: 15, money: 470, energy: 100 },
+      sleepSessions: [{ locationId: 15, costPesos: 30 }],
+    });
+    expect(databases.privateDb.exec("SELECT location_id, cost_pesos FROM sleep_history")[0].values)
+      .toEqual([[15, 30]]);
+    expect(() => resolveAction("SLEEP", 15, response.state)).toThrow("fully rested");
+    expect(response.state.character.money).toBe(470);
+
+    const poorState = createInitialGameState();
+    poorState.character.locationId = 15;
+    poorState.character.energy = 50;
+    poorState.character.money = 20;
+    const poorDatabases = createDatabases(poorState);
+    const before = structuredClone(poorState);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('SLEEP', 15)",
+      poorState,
+      poorDatabases,
+    )).rejects.toThrow("need ₱30");
+    expect(poorState).toEqual(before);
+    expect(poorDatabases.privateDb.exec("SELECT money FROM player_status")[0].values[0][0]).toBe(20);
   });
 
   it("integrates Nurse Liza and atomically pays for Health Center treatment", async () => {
@@ -985,11 +1387,52 @@ describe("game action validation", () => {
 
   it("rejects distant residents and dialogue options from another conversation", () => {
     const state = createInitialGameState();
-    expect(() => resolveAction("TALK", 1, state)).toThrow("not at your current location");
+    expect(() => resolveAction("TALK", 1, state)).toThrow("at Sari-Sari Store right now");
     const atStore = { ...state, character: { ...state.character, locationId: 2 } };
     const mariaTalk = resolveAction("TALK", 1, atStore).state;
     expect(() => resolveAction("DIALOGUE", 4, mariaTalk)).toThrow("offers that dialogue option");
     expect(() => resolveAction("DIALOGUE", 999, mariaTalk)).toThrow("does not exist");
+  });
+
+  it("travels through new places and exposes only the present resident's dialogue", async () => {
+    let state = createInitialGameState();
+    for (const locationId of [11, 12, 2, 1, 13, 6, 5, 8, 15, 14]) {
+      state = resolveAction("TRAVEL", locationId, state).state;
+    }
+    expect(state.character.locationId).toBe(14);
+    expect(() => resolveAction("TRAVEL", 9, state)).toThrow("not connected");
+    const databases = createDatabases(state);
+    const publicResidents = await runPlayerSql(
+      "SELECT id, name, location_id FROM residents",
+      state,
+      databases,
+    );
+    expect(publicResidents.result[0].values).toEqual([[14, "Emil", 14]]);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('TALK', 15)",
+      state,
+      databases,
+    )).rejects.toThrow("at Boarding House right now");
+
+    const greeting = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('TALK', 14)",
+      state,
+      databases,
+    );
+    expect(greeting.message).toContain("Emil:");
+    const options = await runPlayerSql("SELECT id, prompt FROM dialogue_options", greeting.state, databases);
+    expect(options.result[0].values).toEqual([[16, "Ask Emil about the café"]]);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('DIALOGUE', 17)",
+      greeting.state,
+      databases,
+    )).rejects.toThrow("offers that dialogue option");
+    const response = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('DIALOGUE', 16)",
+      greeting.state,
+      databases,
+    );
+    expect(response.message).toContain("this café is a place to talk");
   });
 
   it("supports Maria's store information through her existing dialogue flow", () => {
@@ -1000,6 +1443,129 @@ describe("game action validation", () => {
     const storeInformation = resolveAction("DIALOGUE", 7, state);
     expect(storeInformation.message).toContain("half price");
     expect(storeInformation.state.conversationHistory.at(-1).type).toBe("DIALOGUE");
+  });
+
+  it("limits ordinary relationship gains to once per day and enforces personal dialogue gates", () => {
+    let state = createInitialGameState();
+    state.character.locationId = 2;
+    state = resolveAction("TALK", 1, state).state;
+    expect(state.relationships[0]).toMatchObject({ score: 1, trust: 1, lastRelationshipGainDay: 1 });
+    state = resolveAction("TALK", 1, state).state;
+    expect(state.relationships[0]).toMatchObject({ score: 1, trust: 1 });
+    expect(() => resolveAction("DIALOGUE", 21, state)).toThrow("closer relationship");
+
+    state.day = 2;
+    state = resolveAction("TALK", 1, state).state;
+    expect(state.relationships[0]).toMatchObject({ score: 2, trust: 2, lastRelationshipGainDay: 2 });
+
+    const trustedState = {
+      ...state,
+      relationships: state.relationships.map((relationship) => relationship.residentId === 1
+        ? { ...relationship, score: 10, friendshipStatus: "Acquaintance" }
+        : relationship),
+    };
+    expect(() => resolveAction("DIALOGUE", 21, trustedState)).not.toThrow();
+  });
+
+  it("uses validated SQL actions for gossip and exposes only safe discovered social data", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    for (const locationId of [2, 3]) {
+      const travel = await runPlayerSql(
+        `INSERT INTO player_actions (action_type, target_id) VALUES ('TRAVEL', ${locationId})`,
+        state,
+        databases,
+      );
+      state = travel.state;
+    }
+
+    const available = await runPlayerSql(
+      "SELECT gossip_id, title, source_name, reliability, discovery_status FROM available_gossip",
+      state,
+      databases,
+    );
+    expect(available.result[0].values).toContainEqual([
+      4,
+      "Niko's community notices",
+      "Kapitan Ramon",
+      "HIGH",
+      "unknown",
+    ]);
+    expect(available.result[0].columns).not.toContain("content");
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('LISTEN_GOSSIP', 4)",
+      state,
+      databases,
+    )).rejects.toThrow("Talk to Kapitan Ramon");
+
+    const talk = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('TALK', 3)",
+      state,
+      databases,
+    );
+    state = talk.state;
+    const listen = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('LISTEN_GOSSIP', 4)",
+      state,
+      databases,
+    );
+    state = listen.state;
+    expect(listen.message).toContain("duplicate copies of public community notices");
+    expect(state.gossipDiscoveries).toMatchObject([{ gossipId: 4, status: "heard" }]);
+
+    const heard = await runPlayerSql(
+      "SELECT gossip_id, content, verification_status FROM my_gossip",
+      state,
+      databases,
+    );
+    expect(heard.result[0].values[0]).toEqual([
+      4,
+      GOSSIP_CATALOG.find((gossip) => gossip.id === 4).content,
+      "heard",
+    ]);
+    const relationships = await runPlayerSql(
+      "SELECT resident_id, name FROM my_relationships ORDER BY resident_id",
+      state,
+      databases,
+    );
+    expect(relationships.result[0].values.map(([id]) => id)).toEqual([3]);
+    await expect(runPlayerSql("SELECT * FROM gossip_catalog", state, databases))
+      .rejects.toThrow("no such table");
+  });
+
+  it("requires the rumor source, a present verifier, and configured evidence location", () => {
+    let state = createInitialGameState();
+    state.character.locationId = 9;
+    state.minutes = 1080;
+    state = resolveAction("TALK", 10, state).state;
+    expect(() => resolveAction("LISTEN_GOSSIP", 3, state)).toThrow("Talk to Emil");
+    state = resolveAction("LISTEN_GOSSIP", 1, state).state;
+    expect(() => resolveAction("ASK_ABOUT", 1, state)).toThrow("has no information");
+    state = resolveAction("TRAVEL", 8, state).state;
+    state = resolveAction("TRAVEL", 5, state).state;
+    state = resolveAction("TALK", 5, state).state;
+    state = resolveAction("ASK_ABOUT", 1, state).state;
+    expect(state.gossipDiscoveries[0]).toMatchObject({ status: "questioned", questionedBy: [5] });
+    expect(() => resolveAction("INVESTIGATE_GOSSIP", 1, state)).toThrow("Riverside");
+    state = resolveAction("TRAVEL", 2, state).state;
+    state = resolveAction("TRAVEL", 1, state).state;
+    state = resolveAction("TRAVEL", 11, state).state;
+    state = resolveAction("INVESTIGATE_GOSSIP", 1, state).state;
+    expect(state.gossipDiscoveries[0].status).toBe("disproven");
+  });
+
+  it("keeps quest-gated gossip hidden until accepted and verifies it from a discovered clue", () => {
+    let state = resolveAction("TRAVEL", 2, createInitialGameState()).state;
+    state = resolveAction("TALK", 1, state).state;
+    expect(() => resolveAction("LISTEN_GOSSIP", 5, state)).toThrow("Accept Aling Maria's request");
+
+    state = resolveAction("ACCEPT_QUEST", 1, state).state;
+    state = resolveAction("DIALOGUE", 1, state).state;
+    state = resolveAction("LISTEN_GOSSIP", 5, state).state;
+    expect(state.gossipDiscoveries[0].status).toBe("heard");
+    state = resolveAction("TRAVEL", 5, state).state;
+    expect(state.discoveries.clueIds).toContain(1);
+    expect(state.gossipDiscoveries[0].status).toBe("verified");
   });
 
   it("validates job acceptance, workplace, active employment, and leaving", () => {

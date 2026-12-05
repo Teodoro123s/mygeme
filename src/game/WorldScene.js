@@ -1,9 +1,31 @@
 import Phaser from "phaser";
 import { connections, locations, residents } from "../database/worldData.js";
+import { getResidentWorldStatus } from "../database/npcScheduleData.js";
+import { getWorldPeriod, getWorldPeriodLabel } from "../database/worldTime.js";
+import { getWeatherAt, getWeatherById } from "../database/weatherSystem.js";
+
+const WEATHER_PARTICLE_TEXTURE = "barangay-rain-drop";
+
+const RESIDENT_COLORS = [
+  0x6a8c6b, 0xc67c55, 0x6b7895, 0xa8865d, 0x8a6b93, 0x5e9489,
+  0xb27b58, 0x7d8c57, 0x9a6c58, 0x637f91, 0x567b68, 0x9b825d,
+  0x7b688e, 0x4f8190, 0xa16c5b, 0x688477, 0x9c7658, 0x65749b,
+];
 
 function locationPosition(locationId) {
   const location = locations.find((entry) => entry.id === locationId);
   return location ? { x: location.x * 800, y: location.y * 550 } : null;
+}
+
+function residentOffset(index, residentCount) {
+  const columns = Math.min(6, residentCount);
+  const rows = Math.ceil(residentCount / columns);
+  const column = index % columns;
+  const row = Math.floor(index / columns);
+  return [
+    (column - (columns - 1) / 2) * 22,
+    (row - (rows - 1) / 2) * 18 - 18,
+  ];
 }
 
 function diamond(graphics, x, y, width, height, color, alpha = 1) {
@@ -24,7 +46,7 @@ export class WorldScene extends Phaser.Scene {
   create() {
     this.cameras.main.setBackgroundColor("#9eb889");
     const ground = this.add.graphics();
-    for (let row = 0; row < 7; row += 1) {
+    for (let row = 0; row < 11; row += 1) {
       for (let column = 0; column < 10; column += 1) {
         const x = 28 + column * 82 + (row % 2) * 41;
         const y = 31 + row * 49;
@@ -61,19 +83,111 @@ export class WorldScene extends Phaser.Scene {
     ]);
     this.movePlayer(1, false);
 
-    this.add.text(18, 18, "PUROK SAN ISIDRO  ·  SUNNY", {
+    this.worldLabel = this.add.text(18, 18, "PUROK SAN ISIDRO", {
       fontFamily: "monospace",
       fontSize: "11px",
       color: "#f4f0dd",
       backgroundColor: "#3d6046",
       padding: { x: 9, y: 6 },
     }).setDepth(30);
-    this.add.text(400, 525, "ISOMETRIC WORLD  /  SQL COMMANDS CONTROL YOUR JOURNEY", {
-      fontFamily: "monospace",
-      fontSize: "10px",
-      color: "#4b6149",
-    }).setOrigin(0.5).setDepth(30);
+    this.ambientOverlay = this.add.rectangle(0, 0, 800, 550, 0xf2e5ad, 0)
+      .setOrigin(0)
+      .setDepth(1000);
+    this.cloudCover = this.add.graphics().setDepth(900);
+    this.drawCloudCover();
+    this.wetGroundOverlay = this.add.rectangle(0, 0, 800, 550, 0x7897ad, 0)
+      .setOrigin(0)
+      .setDepth(950);
+    this.lightningFlash = this.add.rectangle(0, 0, 800, 550, 0xe7efff, 0)
+      .setOrigin(0)
+      .setDepth(1200);
+    this.rainEmitter = null;
+    this.lightningTimer = null;
+    this.currentWeather = null;
+    this.createWeatherParticleTexture();
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.clearWeatherEffects();
+      if (this.textures.exists(WEATHER_PARTICLE_TEXTURE)) {
+        this.textures.remove(WEATHER_PARTICLE_TEXTURE);
+      }
+    });
     this.game.events.emit("barangay-ready", this);
+  }
+
+  drawCloudCover() {
+    this.cloudCover.fillStyle(0xd7d5c1, 0.2);
+    [[90, 75], [285, 105], [515, 70], [710, 115]].forEach(([x, y]) => {
+      this.cloudCover.fillEllipse(x, y, 132, 28);
+      this.cloudCover.fillEllipse(x - 24, y - 10, 52, 23);
+      this.cloudCover.fillEllipse(x + 19, y - 13, 61, 29);
+    });
+    this.cloudCover.setVisible(false);
+  }
+
+  createWeatherParticleTexture() {
+    if (this.textures.exists(WEATHER_PARTICLE_TEXTURE)) return;
+    const graphics = this.make.graphics({ x: 0, y: 0, add: false });
+    graphics.fillStyle(0xc8dbe2, 1);
+    graphics.fillRect(0, 0, 2, 9);
+    graphics.generateTexture(WEATHER_PARTICLE_TEXTURE, 2, 9);
+    graphics.destroy();
+  }
+
+  clearWeatherEffects() {
+    if (this.rainEmitter) {
+      this.rainEmitter.stop();
+      this.rainEmitter.destroy();
+      this.rainEmitter = null;
+    }
+    if (this.lightningTimer) {
+      this.lightningTimer.remove(false);
+      this.lightningTimer = null;
+    }
+    if (this.lightningFlash) {
+      this.tweens.killTweensOf(this.lightningFlash);
+      this.lightningFlash.setAlpha(0);
+    }
+  }
+
+  updateWeatherVisuals(weatherId) {
+    if (weatherId === this.currentWeather) return;
+    this.clearWeatherEffects();
+    this.currentWeather = weatherId;
+    const isRainy = weatherId === "RAINY";
+    const isStormy = weatherId === "STORMY";
+    this.cloudCover.setVisible(weatherId !== "SUNNY");
+    this.wetGroundOverlay.setAlpha(isStormy ? 0.1 : isRainy ? 0.055 : 0);
+
+    if (isRainy || isStormy) {
+      this.rainEmitter = this.add.particles(0, 0, WEATHER_PARTICLE_TEXTURE, {
+        x: { min: 0, max: 800 },
+        y: 0,
+        lifespan: { min: 450, max: 750 },
+        speedX: { min: -35, max: -15 },
+        speedY: { min: 360, max: isStormy ? 520 : 430 },
+        quantity: isStormy ? 3 : 2,
+        frequency: isStormy ? 45 : 70,
+        maxAliveParticles: isStormy ? 180 : 120,
+        alpha: { start: 0.6, end: 0.08 },
+        scale: { start: 0.9, end: 0.55 },
+      }).setDepth(1100);
+    }
+
+    if (isStormy) {
+      this.lightningTimer = this.time.addEvent({
+        delay: 9000,
+        loop: true,
+        callback: () => {
+          this.lightningFlash.setAlpha(0.28);
+          this.tweens.add({
+            targets: this.lightningFlash,
+            alpha: 0,
+            duration: 260,
+            ease: "Cubic.Out",
+          });
+        },
+      });
+    }
   }
 
   drawRoad(graphics, points) {
@@ -91,7 +205,7 @@ export class WorldScene extends Phaser.Scene {
 
   drawDecorations() {
     const decor = this.add.graphics();
-    [[62, 265], [255, 115], [442, 300], [767, 175], [725, 418], [235, 410], [570, 92]].forEach(([x, y], index) => {
+    [[190, 150], [400, 150], [610, 150], [190, 285], [400, 285], [610, 285], [400, 405]].forEach(([x, y], index) => {
       decor.fillStyle(0x705238, 1);
       decor.fillRect(x - 4, y, 8, 24);
       decor.fillStyle(index % 2 ? 0x587e54 : 0x4f7650, 1);
@@ -101,7 +215,7 @@ export class WorldScene extends Phaser.Scene {
       decor.fillStyle(0x9bbd78, 0.7);
       decor.fillCircle(x - 5, y - 13, 5);
     });
-    [[390, 402], [625, 115], [90, 370], [750, 370]].forEach(([x, y]) => {
+    [[190, 420], [610, 420], [400, 215]].forEach(([x, y]) => {
       decor.fillStyle(0x6d7557, 1);
       decor.fillEllipse(x, y, 30, 11);
       decor.fillStyle(0xe4d8b8, 1);
@@ -112,6 +226,26 @@ export class WorldScene extends Phaser.Scene {
   drawPlace(location) {
     const { x, y } = locationPosition(location.id);
     const g = this.add.graphics().setDepth(y - 10);
+    if (location.type === "riverside") {
+      this.drawRiverside(g, location, x, y);
+      return;
+    }
+    if (location.type === "church") {
+      this.drawChurch(g, location, x, y);
+      return;
+    }
+    if (location.type === "residential") {
+      this.drawResidentialArea(g, location, x, y);
+      return;
+    }
+    if (location.type === "internet-cafe") {
+      this.drawInternetCafe(g, location, x, y);
+      return;
+    }
+    if (location.type === "boarding-house") {
+      this.drawBoardingHouse(g, location, x, y);
+      return;
+    }
     if (location.type === "plaza") {
       diamond(g, x, y + 18, 148, 78, 0xcdbb8b);
       g.lineStyle(2, 0xefe2bd, 0.8);
@@ -191,10 +325,164 @@ export class WorldScene extends Phaser.Scene {
       .setOrigin(0.5).setDepth(50);
   }
 
+  drawRiverside(graphics, location, x, y) {
+    diamond(graphics, x, y + 22, 152, 62, 0x839d70);
+    graphics.fillStyle(0x6799a1, 1);
+    graphics.fillPoints([
+      new Phaser.Math.Vector2(x - 66, y + 13),
+      new Phaser.Math.Vector2(x - 18, y - 2),
+      new Phaser.Math.Vector2(x + 62, y + 23),
+      new Phaser.Math.Vector2(x + 39, y + 39),
+      new Phaser.Math.Vector2(x - 37, y + 27),
+    ], true);
+    graphics.lineStyle(2, 0xa8d0c4, 0.8);
+    graphics.beginPath();
+    graphics.moveTo(x - 42, y + 14);
+    graphics.lineTo(x - 10, y + 8);
+    graphics.lineTo(x + 25, y + 20);
+    graphics.strokePath();
+    graphics.fillStyle(0xd7d0b1, 1);
+    graphics.fillEllipse(x - 53, y + 35, 18, 8);
+    graphics.fillEllipse(x + 51, y + 36, 16, 7);
+    graphics.lineStyle(2, 0x55774e, 1);
+    [[-60, 12], [58, 4]].forEach(([dx, dy]) => {
+      graphics.beginPath();
+      graphics.moveTo(x + dx, y + dy + 17);
+      graphics.lineTo(x + dx - 3, y + dy);
+      graphics.moveTo(x + dx, y + dy + 17);
+      graphics.lineTo(x + dx + 5, y + dy + 3);
+      graphics.strokePath();
+    });
+    this.add.text(x, y + 60, location.name, this.labelStyle()).setOrigin(0.5).setDepth(50);
+  }
+
+  drawChurch(graphics, location, x, y) {
+    graphics.fillStyle(0x807d67, 0.4);
+    graphics.fillEllipse(x, y + 36, 116, 22);
+    graphics.fillStyle(0xdbcda9, 1);
+    graphics.fillRect(x - 42, y - 22, 84, 58);
+    graphics.fillStyle(0x8c5847, 1);
+    graphics.fillPoints([
+      new Phaser.Math.Vector2(x - 50, y - 20),
+      new Phaser.Math.Vector2(x - 27, y - 41),
+      new Phaser.Math.Vector2(x + 49, y - 41),
+      new Phaser.Math.Vector2(x + 28, y - 20),
+    ], true);
+    graphics.fillStyle(0xc8b48d, 1);
+    graphics.fillRect(x - 18, y - 58, 34, 36);
+    graphics.fillStyle(0x8c5847, 1);
+    graphics.fillPoints([
+      new Phaser.Math.Vector2(x - 23, y - 58),
+      new Phaser.Math.Vector2(x, y - 77),
+      new Phaser.Math.Vector2(x + 21, y - 58),
+    ], true);
+    graphics.fillStyle(0x554b3b, 1);
+    graphics.fillRect(x - 5, y + 8, 12, 28);
+    graphics.fillStyle(0xf0dfb0, 1);
+    graphics.fillCircle(x, y - 50, 5);
+    graphics.fillStyle(0xe9dfc4, 1);
+    graphics.fillRect(x - 2, y - 77, 4, 15);
+    graphics.fillRect(x - 8, y - 72, 16, 4);
+    this.add.text(x, y + 58, location.name, this.labelStyle()).setOrigin(0.5).setDepth(50);
+  }
+
+  drawResidentialArea(graphics, location, x, y) {
+    const homes = [
+      { x: x - 42, y: y + 5, color: 0xc8976c, roof: 0x8d5544 },
+      { x, y: y - 3, color: 0xd5a45e, roof: 0x986247 },
+      { x: x + 42, y: y + 5, color: 0xc4815a, roof: 0x76513e },
+    ];
+    homes.forEach((home) => {
+      graphics.fillStyle(0x777d5d, 0.4);
+      graphics.fillEllipse(home.x, home.y + 20, 42, 10);
+      graphics.fillStyle(home.color, 1);
+      graphics.fillRect(home.x - 16, home.y - 5, 32, 25);
+      graphics.fillStyle(home.roof, 1);
+      graphics.fillPoints([
+        new Phaser.Math.Vector2(home.x - 21, home.y - 5),
+        new Phaser.Math.Vector2(home.x, home.y - 22),
+        new Phaser.Math.Vector2(home.x + 21, home.y - 5),
+      ], true);
+      graphics.fillStyle(0x544538, 1);
+      graphics.fillRect(home.x - 3, home.y + 7, 7, 13);
+      graphics.fillStyle(0xdce9d3, 1);
+      graphics.fillRect(home.x + 7, home.y + 1, 6, 6);
+    });
+    this.add.text(x, y + 48, location.name, this.labelStyle()).setOrigin(0.5).setDepth(50);
+  }
+
+  drawInternetCafe(graphics, location, x, y) {
+    graphics.fillStyle(0x718365, 0.45);
+    diamond(graphics, x, y + 28, 132, 38, 0x718365, 0.55);
+    graphics.fillStyle(0x5e7d86, 1);
+    graphics.fillRect(x - 46, y - 24, 92, 63);
+    graphics.fillStyle(0x473f37, 1);
+    graphics.fillPoints([
+      new Phaser.Math.Vector2(x - 53, y - 24),
+      new Phaser.Math.Vector2(x - 31, y - 43),
+      new Phaser.Math.Vector2(x + 53, y - 43),
+      new Phaser.Math.Vector2(x + 46, y - 24),
+    ], true);
+    graphics.fillStyle(0xf0d67e, 1);
+    graphics.fillRect(x - 32, y - 37, 64, 11);
+    this.add.text(x, y - 36, "NET CAFE", {
+      fontFamily: "monospace", fontSize: "7px", color: "#3d493c",
+    }).setOrigin(0.5).setDepth(y + 1);
+    [-25, 4, 25].forEach((dx) => {
+      graphics.fillStyle(0x334a54, 1);
+      graphics.fillRect(x + dx - 7, y - 4, 14, 14);
+      graphics.fillStyle(0x8fc0bf, 1);
+      graphics.fillRect(x + dx - 5, y - 2, 10, 8);
+      graphics.fillStyle(0x493f35, 1);
+      graphics.fillRect(x + dx - 2, y + 10, 4, 5);
+    });
+    graphics.fillStyle(0x544538, 1);
+    graphics.fillRect(x - 4, y + 17, 9, 22);
+    this.add.text(x, y + 58, location.name, this.labelStyle()).setOrigin(0.5).setDepth(50);
+  }
+
+  drawBoardingHouse(graphics, location, x, y) {
+    diamond(graphics, x, y + 33, 134, 38, 0x718365, 0.5);
+    graphics.fillStyle(0x9b7863, 1);
+    graphics.fillRect(x - 46, y - 28, 92, 73);
+    graphics.fillStyle(0x5d493f, 1);
+    graphics.fillPoints([
+      new Phaser.Math.Vector2(x - 53, y - 28),
+      new Phaser.Math.Vector2(x - 34, y - 48),
+      new Phaser.Math.Vector2(x + 52, y - 48),
+      new Phaser.Math.Vector2(x + 46, y - 28),
+    ], true);
+    graphics.fillStyle(0xeee0bf, 1);
+    graphics.fillRect(x - 36, y - 20, 18, 16);
+    graphics.fillRect(x + 18, y - 20, 18, 16);
+    graphics.fillRect(x - 36, y + 1, 18, 15);
+    graphics.fillRect(x + 18, y + 1, 18, 15);
+    graphics.lineStyle(2, 0x514638, 1);
+    graphics.beginPath();
+    graphics.moveTo(x - 40, y - 2);
+    graphics.lineTo(x + 40, y - 2);
+    graphics.moveTo(x - 40, y + 5);
+    graphics.lineTo(x + 40, y + 5);
+    [-32, -15, 15, 32].forEach((dx) => {
+      graphics.beginPath();
+      graphics.moveTo(x + dx, y - 2);
+      graphics.lineTo(x + dx, y + 7);
+      graphics.strokePath();
+    });
+    graphics.fillStyle(0x554538, 1);
+    graphics.fillRect(x - 5, y + 23, 12, 22);
+    graphics.fillStyle(0xf0d67e, 1);
+    graphics.fillRect(x - 30, y - 45, 60, 9);
+    this.add.text(x, y - 44, "ROOMS", {
+      fontFamily: "monospace", fontSize: "7px", color: "#514638",
+    }).setOrigin(0.5).setDepth(y + 1);
+    this.add.text(x, y + 58, location.name, this.labelStyle()).setOrigin(0.5).setDepth(50);
+  }
+
   labelStyle() {
     return {
       fontFamily: "monospace",
-      fontSize: "10px",
+      fontSize: "9px",
       color: "#29372c",
       backgroundColor: "#f2ecd7",
       padding: { x: 5, y: 3 },
@@ -202,15 +490,15 @@ export class WorldScene extends Phaser.Scene {
   }
 
   drawResident(resident) {
-    const place = locationPosition(resident.location_id);
-    const indexAtPlace = residents.filter((person) => person.location_id === resident.location_id)
-      .findIndex((person) => person.id === resident.id);
-    const offsets = [[-38, -28], [38, -25], [0, 8]];
-    const [dx, dy] = offsets[indexAtPlace % offsets.length];
+    const place = locationPosition(resident.usual_location_id);
+    const residentsAtPlace = residents.filter((person) =>
+      person.usual_location_id === resident.usual_location_id);
+    const indexAtPlace = residentsAtPlace.findIndex((person) => person.id === resident.id);
+    const [dx, dy] = residentOffset(indexAtPlace, residentsAtPlace.length);
     const npc = this.add.container(place.x + dx, place.y + dy).setDepth(place.y + 35);
     npc.add([
       this.add.ellipse(0, 14, 25, 9, 0x354735, 0.28),
-      this.add.rectangle(0, 1, 18, 20, [0x6a8c6b, 0xc67c55, 0x6b7895, 0xa8865d, 0x8a6b93, 0x5e9489][resident.id - 1])
+      this.add.rectangle(0, 1, 18, 20, RESIDENT_COLORS[(resident.id - 1) % RESIDENT_COLORS.length])
         .setStrokeStyle(1, 0x4d483b),
       this.add.circle(0, -14, 9, 0xf0c89d).setStrokeStyle(1, 0x634d3b),
       this.add.rectangle(0, -22, 16, 4, resident.id === 3 ? 0x6b5442 : 0x4e4336),
@@ -227,9 +515,59 @@ export class WorldScene extends Phaser.Scene {
     this.residentSprites.push({ resident, npc, tooltip });
   }
 
+  updateWorld(state) {
+    if (!this.ambientOverlay || !this.worldLabel) return;
+    this.worldMinutes = state.minutes;
+    const weather = getWeatherById(state.weather) ?? getWeatherAt(state.day, state.minutes);
+    this.worldLabel.setText(`PUROK SAN ISIDRO  ·  ${getWorldPeriodLabel(state.minutes).toUpperCase()}  ·  ${weather.displayName.toUpperCase()}`);
+    this.updateAmbientLighting(getWorldPeriod(state.minutes), weather.id);
+    this.updateWeatherVisuals(weather.id);
+
+    const residentsByLocation = new Map();
+    const presenceByResident = new Map();
+    residents.forEach((resident) => {
+      const presence = getResidentWorldStatus(resident.id, state.minutes);
+      presenceByResident.set(resident.id, presence);
+      const group = residentsByLocation.get(presence.locationId) ?? [];
+      group.push(resident);
+      residentsByLocation.set(presence.locationId, group);
+    });
+    this.residentSprites.forEach(({ resident, npc, tooltip }) => {
+      const presence = presenceByResident.get(resident.id);
+      const place = locationPosition(presence.locationId);
+      const residentsAtPlace = residentsByLocation.get(presence.locationId);
+      const indexAtPlace = residentsAtPlace.findIndex((person) => person.id === resident.id);
+      const [dx, dy] = residentOffset(indexAtPlace, residentsAtPlace.length);
+      npc.setPosition(place.x + dx, place.y + dy);
+      npc.setDepth(place.y + 35);
+      tooltip.setVisible(false);
+    });
+  }
+
+  updateAmbientLighting(period, weatherId) {
+    const lighting = {
+      morning: { color: 0xf2e5ad, alpha: 0.025 },
+      afternoon: { color: 0xf2e5ad, alpha: 0 },
+      evening: { color: 0xf2a257, alpha: 0.12 },
+      night: { color: 0x182b50, alpha: 0.34 },
+    }[period];
+    const weatherTint = weatherId === "STORMY" ? 0x263552 : 0x556b78;
+    const weatherAlpha = weatherId === "STORMY"
+      ? 0.14
+      : weatherId === "RAINY"
+        ? 0.09
+        : weatherId === "CLOUDY"
+          ? 0.045
+          : 0;
+    this.ambientOverlay.setFillStyle(
+      weatherAlpha ? weatherTint : lighting.color,
+      Math.min(0.5, lighting.alpha + weatherAlpha),
+    );
+  }
+
   updateResidentHover(pointer) {
     const target = this.residentSprites.find(({ resident, npc }) =>
-      resident.location_id === this.playerLocationId &&
+      getResidentWorldStatus(resident.id, this.worldMinutes ?? 480).locationId === this.playerLocationId &&
       npc.getBounds().contains(pointer.worldX, pointer.worldY));
     this.residentTooltips.forEach((tooltip) => tooltip.setVisible(false));
     if (target) target.tooltip.setPosition(target.npc.x, target.npc.y - 42).setVisible(true);

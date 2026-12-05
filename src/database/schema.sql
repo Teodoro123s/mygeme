@@ -291,7 +291,83 @@ CREATE TABLE story_flags (
   PRIMARY KEY (player_id, flag_name)
 );
 
+CREATE TABLE gossip_catalog (
+  gossip_id INTEGER PRIMARY KEY,
+  source_resident_id INTEGER NOT NULL REFERENCES residents(id),
+  subject_resident_id INTEGER REFERENCES residents(id),
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  reliability TEXT NOT NULL CHECK (reliability IN ('LOW', 'MEDIUM', 'HIGH')),
+  minimum_relationship INTEGER NOT NULL CHECK (minimum_relationship BETWEEN 0 AND 100),
+  minimum_trust INTEGER NOT NULL CHECK (minimum_trust BETWEEN 0 AND 100)
+);
+
+CREATE TABLE player_relationships (
+  player_id INTEGER NOT NULL REFERENCES players(id),
+  resident_id INTEGER NOT NULL REFERENCES residents(id),
+  relationship_score INTEGER NOT NULL CHECK (relationship_score BETWEEN 0 AND 100),
+  trust INTEGER NOT NULL CHECK (trust BETWEEN 0 AND 100),
+  friendship_status TEXT NOT NULL CHECK (
+    friendship_status IN ('Stranger', 'Acquaintance', 'Friendly', 'Close Friend')
+  ),
+  last_interaction_day INTEGER CHECK (last_interaction_day > 0),
+  last_relationship_gain_day INTEGER CHECK (last_relationship_gain_day > 0),
+  PRIMARY KEY (player_id, resident_id)
+);
+
+CREATE TABLE relationship_discoveries (
+  player_id INTEGER NOT NULL,
+  resident_id INTEGER NOT NULL,
+  gossip_id INTEGER NOT NULL REFERENCES gossip_catalog(gossip_id),
+  PRIMARY KEY (player_id, resident_id, gossip_id),
+  FOREIGN KEY (player_id, resident_id)
+    REFERENCES player_relationships(player_id, resident_id)
+);
+
+CREATE TABLE player_gossip (
+  player_id INTEGER NOT NULL REFERENCES players(id),
+  gossip_id INTEGER NOT NULL REFERENCES gossip_catalog(gossip_id),
+  verification_status TEXT NOT NULL CHECK (
+    verification_status IN ('heard', 'questioned', 'verified', 'disproven')
+  ),
+  heard_day INTEGER NOT NULL CHECK (heard_day > 0),
+  heard_minutes INTEGER NOT NULL CHECK (heard_minutes BETWEEN 0 AND 1439),
+  last_updated_day INTEGER NOT NULL CHECK (last_updated_day > 0),
+  last_updated_minutes INTEGER NOT NULL CHECK (last_updated_minutes BETWEEN 0 AND 1439),
+  PRIMARY KEY (player_id, gossip_id)
+);
+
+CREATE TABLE gossip_questions (
+  player_id INTEGER NOT NULL,
+  gossip_id INTEGER NOT NULL,
+  resident_id INTEGER NOT NULL REFERENCES residents(id),
+  outcome TEXT NOT NULL CHECK (outcome IN ('questioned', 'verified', 'disproven')),
+  asked_day INTEGER NOT NULL CHECK (asked_day > 0),
+  asked_minutes INTEGER NOT NULL CHECK (asked_minutes BETWEEN 0 AND 1439),
+  PRIMARY KEY (player_id, gossip_id, resident_id),
+  FOREIGN KEY (player_id, gossip_id)
+    REFERENCES player_gossip(player_id, gossip_id)
+);
+
+CREATE TABLE social_history (
+  player_id INTEGER NOT NULL REFERENCES players(id),
+  social_event_id INTEGER NOT NULL,
+  action_type TEXT NOT NULL CHECK (
+    action_type IN ('TALK', 'DIALOGUE', 'LISTEN_GOSSIP', 'ASK_ABOUT', 'INVESTIGATE_GOSSIP')
+  ),
+  resident_id INTEGER REFERENCES residents(id),
+  gossip_id INTEGER REFERENCES gossip_catalog(gossip_id),
+  day INTEGER NOT NULL CHECK (day > 0),
+  minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439),
+  relationship_change INTEGER NOT NULL,
+  trust_change INTEGER NOT NULL,
+  outcome TEXT NOT NULL,
+  PRIMARY KEY (player_id, social_event_id)
+);
+
 CREATE INDEX residents_location_idx ON residents(location_id);
 CREATE INDEX conversations_resident_idx ON conversations(resident_id);
 CREATE INDEX quest_objectives_quest_idx ON quest_objectives(quest_id, sequence);
 CREATE INDEX discoveries_player_idx ON discoveries(player_id, discovery_type);
+CREATE INDEX social_history_player_idx ON social_history(player_id, social_event_id);

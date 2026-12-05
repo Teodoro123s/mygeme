@@ -1,4 +1,5 @@
 import { ILLNESS_TYPES } from "./medicalData.js";
+import { getWeatherAt } from "./weatherSystem.js";
 
 export const SURVIVAL_RULES = Object.freeze({
   hungerPointsPerHour: 6,
@@ -25,6 +26,7 @@ export const SURVIVAL_RULES = Object.freeze({
 
 export const SLEEP_LOCATIONS = Object.freeze([
   { locationId: 1, costPesos: 0, label: "home" },
+  { locationId: 15, costPesos: 30, label: "boarding house" },
 ]);
 
 export function getSleepLocation(locationId) {
@@ -115,6 +117,10 @@ export function advanceSurvivalTime(state, durationMinutes, activity, { resting 
     ...state,
     day: state.day + Math.floor(clockTotal / 1440),
     minutes: clockTotal % 1440,
+    weather: getWeatherAt(
+      state.day + Math.floor(clockTotal / 1440),
+      clockTotal % 1440,
+    ).id,
     character: {
       ...state.character,
       health,

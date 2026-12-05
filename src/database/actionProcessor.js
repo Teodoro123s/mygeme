@@ -23,6 +23,23 @@ import {
   SURVIVAL_ACTIVITIES,
   SURVIVAL_RULES,
 } from "./survivalSystem.js";
+import {
+  getBusinessAtLocation,
+  isBusinessActionAvailable,
+} from "./businessData.js";
+import { getResidentWorldStatus } from "./npcScheduleData.js";
+import { getWeatherActivityAvailability, getWeatherAt } from "./weatherSystem.js";
+import { getGossip } from "./socialData.js";
+import {
+  appendSocialHistory,
+  getAvailableGossip,
+  getGossipStatus,
+  getRelationship,
+  recordRelationshipInteraction,
+  updateGossipStatus,
+  verifyGossipFromClue,
+} from "./socialSystem.js";
+import { getWorldPeriod } from "./worldTime.js";
 
 export { createInitialGameState } from "./gameState.js";
 
@@ -53,6 +70,215 @@ function addConversationEntry(state, residentId, type, message) {
   return {
     ...state,
     conversationHistory: [...state.conversationHistory, entry].slice(-MAX_CONVERSATION_ENTRIES),
+  };
+}
+
+function recordSocialAction(state, actionType, residentId, {
+  gossipId = null,
+  scoreChange = 0,
+  trustChange = 0,
+  dailyGainLimit = false,
+  discoveredInfoId = null,
+  outcome = actionType.toLowerCase(),
+  interactionDay = state.day,
+  interactionMinutes = state.minutes,
+} = {}) {
+  let next = state;
+  let relationshipChange = 0;
+  let trustChangeApplied = 0;
+  if (residentId !== null) {
+    const interaction = recordRelationshipInteraction(state, residentId, {
+      scoreChange,
+      trustChange,
+      dailyGainLimit,
+      discoveredInfoId,
+      day: interactionDay,
+    });
+    next = interaction.state;
+    relationshipChange = interaction.scoreDelta;
+    trustChangeApplied = interaction.trustDelta;
+  }
+  return {
+    state: appendSocialHistory(next, {
+      actionType,
+      residentId,
+      gossipId,
+      day: interactionDay,
+      minutes: interactionMinutes,
+      relationshipChange,
+      trustChange: trustChangeApplied,
+      outcome,
+    }),
+    relationshipChange,
+    trustChange: trustChangeApplied,
+  };
+}
+
+function completeDialogue(state, residentId, message, interactionDay, interactionMinutes) {
+  const withConversation = addConversationEntry(state, residentId, "DIALOGUE", message);
+  return recordSocialAction(withConversation, "DIALOGUE", residentId, {
+    interactionDay,
+    interactionMinutes,
+  }).state;
+}
+
+function resolveListenGossip(targetId, state) {
+  const gossip = getGossip(targetId);
+  if (!gossip) throw new Error("That gossip item does not exist.");
+  if (getGossipStatus(state, gossip.id)) throw new Error("You have already heard that rumor.");
+  const source = getResident(gossip.sourceResidentId);
+  if (state.activeConversation !== gossip.sourceResidentId) {
+    throw new Error(`Talk to ${source.name} before listening to this rumor.`);
+  }
+  const presence = getResidentWorldStatus(source.id, state.minutes);
+  if (
+    !presence ||
+    presence.locationId !== state.character.locationId ||
+    !presence.isAvailable
+  ) {
+    throw new Error(`${source.name} is not available here right now.`);
+  }
+  if (!gossip.availablePeriods.includes(getWorldPeriod(state.minutes))) {
+    throw new Error(`${source.name} only shares this topic during ${gossip.availablePeriods.join(" or ")}.`);
+  }
+  if (gossip.requiresQuestActive && state.quest.status !== "active") {
+    throw new Error("Accept Aling Maria's request before asking about that rumor.");
+  }
+  const relationship = getRelationship(state, source.id);
+  if (
+    relationship.score < gossip.minimumRelationship ||
+    relationship.trust < gossip.minimumTrust
+  ) {
+    throw new Error(`Build a closer relationship with ${source.name} before asking about this personal topic.`);
+  }
+  if (!getAvailableGossip(state).some((entry) => entry.id === gossip.id)) {
+    throw new Error("That rumor is not available at your current location.");
+  }
+
+  const initialStatus = gossip.relatedClueId !== undefined &&
+    state.discoveries.clueIds.includes(gossip.relatedClueId)
+    ? "verified"
+    : "heard";
+  const discovery = {
+    gossipId: gossip.id,
+    sourceResidentId: gossip.sourceResidentId,
+    status: initialStatus,
+    heardDay: state.day,
+    heardMinutes: state.minutes,
+    lastUpdatedDay: state.day,
+    lastUpdatedMinutes: state.minutes,
+    questionedBy: [],
+  };
+  const social = recordSocialAction(state, "LISTEN_GOSSIP", source.id, {
+    gossipId: gossip.id,
+    scoreChange: 1,
+    trustChange: gossip.reliability === "HIGH" ? 1 : 0,
+    discoveredInfoId: gossip.personalInformation ? gossip.id : null,
+    outcome: initialStatus,
+  });
+  const withDiscovery = {
+    ...social.state,
+    gossipDiscoveries: [...state.gossipDiscoveries, discovery],
+  };
+  const advanced = advanceSurvivalTime(withDiscovery, 3, "dialogue");
+  const death = deathDuringActivity(advanced, "listening to gossip");
+  if (death) return death;
+  return {
+    state: advanced.state,
+    message: `${source.name}: "${gossip.content}" Reliability: ${gossip.reliability.toLowerCase()}. Rumor status: ${initialStatus}.`,
+  };
+}
+
+function resolveAskAbout(targetId, state) {
+  const gossip = getGossip(targetId);
+  if (!gossip) throw new Error("That gossip item does not exist.");
+  const discovery = getGossipStatus(state, gossip.id);
+  if (!discovery) throw new Error("Listen to the rumor before asking another resident about it.");
+  if (["verified", "disproven"].includes(discovery.status)) {
+    throw new Error("That rumor has already been resolved.");
+  }
+  if (state.activeConversation === null) {
+    throw new Error("Talk to a resident before asking about a rumor.");
+  }
+  const resident = getResident(state.activeConversation);
+  const presence = getResidentWorldStatus(resident.id, state.minutes);
+  if (
+    !presence ||
+    presence.locationId !== state.character.locationId ||
+    !presence.isAvailable
+  ) {
+    throw new Error("That resident is no longer available here. Talk to them again when they return.");
+  }
+  const response = gossip.verificationSources.find((entry) =>
+    entry.residentId === resident.id);
+  if (!response) throw new Error(`${resident.name} has no information about that rumor.`);
+  if (discovery.questionedBy.includes(resident.id)) {
+    throw new Error(`You already asked ${resident.name} about this rumor.`);
+  }
+
+  const updated = updateGossipStatus(state, gossip.id, response.outcome, resident.id);
+  const social = recordSocialAction(updated, "ASK_ABOUT", resident.id, {
+    gossipId: gossip.id,
+    outcome: response.outcome,
+  });
+  const advanced = advanceSurvivalTime(social.state, 3, "dialogue");
+  const death = deathDuringActivity(advanced, "asking about a rumor");
+  if (death) return death;
+  return {
+    state: advanced.state,
+    message: `${response.response} Rumor status: ${response.outcome}.`,
+  };
+}
+
+function resolveInvestigateGossip(targetId, state) {
+  const gossip = getGossip(targetId);
+  if (!gossip) throw new Error("That gossip item does not exist.");
+  const discovery = getGossipStatus(state, gossip.id);
+  if (!discovery) throw new Error("Listen to the rumor before investigating it.");
+  if (["verified", "disproven"].includes(discovery.status)) {
+    throw new Error("That rumor has already been resolved.");
+  }
+  if (!Number.isInteger(gossip.investigationLocationId)) {
+    throw new Error("This rumor has no location-based evidence to investigate.");
+  }
+  const location = locations.find((entry) => entry.id === gossip.investigationLocationId);
+  if (state.character.locationId !== gossip.investigationLocationId) {
+    throw new Error(`Investigate this rumor at ${location.name}.`);
+  }
+  const weatherAvailability = getWeatherActivityAvailability(
+    "INVESTIGATE",
+    location.id,
+    getWeatherAt(state.day, state.minutes).id,
+  );
+  if (weatherAvailability && !weatherAvailability.isAvailable) {
+    throw new Error(weatherAvailability.reason);
+  }
+  if (state.character.energy < SURVIVAL_RULES.investigationMinimumEnergy) {
+    throw new Error(`You need at least ${SURVIVAL_RULES.investigationMinimumEnergy} energy to investigate.`);
+  }
+  const advanced = advanceSurvivalTime(state, 10, "investigation");
+  const death = deathDuringActivity(advanced, "investigating a rumor");
+  if (death) return death;
+  let next = updateGossipStatus(
+    advanced.state,
+    gossip.id,
+    gossip.investigationOutcome,
+    null,
+    { day: state.day, minutes: state.minutes },
+  );
+  next = appendSocialHistory(next, {
+    actionType: "INVESTIGATE_GOSSIP",
+    residentId: null,
+    gossipId: gossip.id,
+    day: state.day,
+    minutes: state.minutes,
+    relationshipChange: 0,
+    trustChange: 0,
+    outcome: gossip.investigationOutcome,
+  });
+  return {
+    state: next,
+    message: `${gossip.investigationResponse} Rumor status: ${gossip.investigationOutcome}.`,
   };
 }
 
@@ -92,9 +318,20 @@ function getResident(id) {
   return residents.find((resident) => resident.id === id);
 }
 
+function normalizeActiveConversation(state) {
+  if (state.activeConversation === null) return state;
+  const presence = getResidentWorldStatus(state.activeConversation, state.minutes);
+  if (presence.locationId === state.character.locationId && presence.isAvailable) return state;
+  return { ...state, activeConversation: null };
+}
+
 function resolveStoreAction(actionType, targetId, state) {
   if (state.character.locationId !== 2) {
     throw new Error("Buy and sell items only at Aling Maria's Sari-Sari Store.");
+  }
+  if (!isBusinessActionAvailable(2, actionType, state.minutes)) {
+    const business = getBusinessAtLocation(2);
+    throw new Error(`${business.name} is closed. Open hours: ${business.operatingHours}.`);
   }
   if (!Number.isSafeInteger(state.character.money) || state.character.money < 0) {
     throw new Error("Player money is invalid.");
@@ -294,6 +531,10 @@ function resolveMedicalTreatment(targetId, state) {
     const location = locations.find((entry) => entry.id === treatment.locationId);
     throw new Error(`Medical treatment is available at the ${location?.name ?? "Health Center"}.`);
   }
+  if (!isBusinessActionAvailable(treatment.locationId, "MEDICAL_TREATMENT", state.minutes)) {
+    const business = getBusinessAtLocation(treatment.locationId);
+    throw new Error(`${business.name} is closed. Open hours: ${business.operatingHours}.`);
+  }
   if (!Number.isSafeInteger(state.character.money) || state.character.money < 0) {
     throw new Error("Player money is invalid.");
   }
@@ -406,6 +647,14 @@ function resolveEmploymentAction(actionType, targetId, state) {
   if (state.character.locationId !== job.locationId) {
     throw new Error(`Work at your assigned workplace: ${locations.find((entry) => entry.id === job.locationId).name}.`);
   }
+  const weatherAvailability = getWeatherActivityAvailability(
+    "WORK",
+    job.locationId,
+    getWeatherAt(state.day, state.minutes).id,
+  );
+  if (weatherAvailability && !weatherAvailability.isAvailable) {
+    throw new Error(weatherAvailability.reason);
+  }
   const requirements = jobRequirements.find((entry) => entry.jobId === job.id);
   if (!requirements) throw new Error("Work requirements are unavailable for that job.");
   if (state.workSessions.filter((session) => session.day === state.day).length >= requirements.maxSessionsPerDay) {
@@ -414,6 +663,10 @@ function resolveEmploymentAction(actionType, targetId, state) {
   const endMinutes = state.minutes + WORK_SESSION_MINUTES;
   if (state.minutes < requirements.shiftStartMinute || endMinutes > requirements.shiftEndMinute) {
     throw new Error("A work session must finish within the 6:00 AM–6:00 PM shift.");
+  }
+  if (!isBusinessActionAvailable(job.locationId, "WORK", state.minutes, WORK_SESSION_MINUTES)) {
+    const business = getBusinessAtLocation(job.locationId);
+    throw new Error(`${business.name} is not operating for the full work session. Open hours: ${business.operatingHours}.`);
   }
   if (!Number.isInteger(state.character.energy) || state.character.energy < requirements.minimumEnergy) {
     throw new Error(`You need at least ${requirements.minimumEnergy} energy to start a work session.`);
@@ -473,6 +726,9 @@ export function resolveAction(actionType, targetId, state, quantity = 1) {
     next.character.locationId = targetId;
     next.activeConversation = null;
     next = discoverAtLocation(next);
+    const newClueId = next.discoveries.clueIds.find((id) =>
+      !state.discoveries.clueIds.includes(id));
+    if (newClueId !== undefined) next = verifyGossipFromClue(next, newClueId);
     return { state: next, message: `You traveled to ${destination.name}.` };
   }
 
@@ -483,6 +739,9 @@ export function resolveAction(actionType, targetId, state, quantity = 1) {
   if (actionType === "EAT_ITEM") return resolveEatAction(targetId, quantity, state);
   if (actionType === "SLEEP") return resolveSleepAction(targetId, state);
   if (actionType === "MEDICAL_TREATMENT") return resolveMedicalTreatment(targetId, state);
+  if (actionType === "LISTEN_GOSSIP") return resolveListenGossip(targetId, state);
+  if (actionType === "ASK_ABOUT") return resolveAskAbout(targetId, state);
+  if (actionType === "INVESTIGATE_GOSSIP") return resolveInvestigateGossip(targetId, state);
 
   if (["ACCEPT_JOB", "WORK", "LEAVE_JOB"].includes(actionType)) {
     return resolveEmploymentAction(actionType, targetId, state);
@@ -491,10 +750,21 @@ export function resolveAction(actionType, targetId, state, quantity = 1) {
   if (actionType === "TALK") {
     const resident = getResident(targetId);
     if (!resident) throw new Error("That resident does not exist.");
-    if (resident.location_id !== state.character.locationId) {
-      throw new Error(`${resident.name} is not at your current location.`);
+    const presence = getResidentWorldStatus(resident.id, state.minutes);
+    if (presence.locationId !== state.character.locationId) {
+      const currentLocation = locations.find((location) => location.id === presence.locationId);
+      throw new Error(`${resident.name} is at ${currentLocation?.name ?? "another location"} right now.`);
     }
-    const advanced = advanceSurvivalTime(state, 5, "talk");
+    if (!presence.isAvailable) {
+      throw new Error(`${resident.name} is not available right now.`);
+    }
+    const social = recordSocialAction(state, "TALK", resident.id, {
+      scoreChange: 1,
+      trustChange: 1,
+      dailyGainLimit: true,
+      outcome: "conversation",
+    });
+    const advanced = advanceSurvivalTime(social.state, 5, "talk");
     const death = deathDuringActivity(advanced, "talking");
     if (death) return death;
     let next = advanced.state;
@@ -515,8 +785,9 @@ export function resolveAction(actionType, targetId, state, quantity = 1) {
   if (actionType === "ACCEPT_QUEST") {
     if (targetId !== quest.id) throw new Error("That quest does not exist.");
     if (state.quest.status !== "available") throw new Error("This quest has already been accepted or completed.");
-    if (state.character.locationId !== 2 || state.activeConversation !== 1) {
-      throw new Error("Talk to Aling Maria at the sari-sari store before accepting her request.");
+    const maria = getResidentWorldStatus(1, state.minutes);
+    if (state.character.locationId !== maria.locationId || state.activeConversation !== 1) {
+      throw new Error("Talk to Aling Maria at her current location before accepting her request.");
     }
     const advanced = advanceSurvivalTime(state, 2, "quest");
     const death = deathDuringActivity(advanced, "accepting the quest");
@@ -533,8 +804,22 @@ export function resolveAction(actionType, targetId, state, quantity = 1) {
     if (option.resident_id !== state.activeConversation) {
       throw new Error("Talk to the resident who offers that dialogue option first.");
     }
-    if (getResident(option.resident_id)?.location_id !== state.character.locationId) {
-      throw new Error("That resident is no longer at your current location. Talk to them again first.");
+    const presence = getResidentWorldStatus(option.resident_id, state.minutes);
+    if (presence.locationId !== state.character.locationId || !presence.isAvailable) {
+      throw new Error("That resident is no longer available here. Talk to them again when they return.");
+    }
+    const relationship = getRelationship(state, option.resident_id);
+    if (
+      Number.isInteger(option.minimumRelationship) &&
+      relationship.score < option.minimumRelationship
+    ) {
+      throw new Error("Build a closer relationship before asking about that personal topic.");
+    }
+    if (
+      option.availablePeriods &&
+      !option.availablePeriods.includes(getWorldPeriod(state.minutes))
+    ) {
+      throw new Error("That conversation topic is only available at certain times of day.");
     }
     if (option.option_key === "MARIA_PACKAGE") {
       if (state.quest.status !== "active") throw new Error("Accept Aling Maria's request before asking about the package.");
@@ -544,7 +829,7 @@ export function resolveAction(actionType, targetId, state, quantity = 1) {
       if (death) return death;
       let next = advanced.state;
       next = objectiveUpdate(next, [0, 1], 1);
-      next = addConversationEntry(next, option.resident_id, "DIALOGUE", storyText.mariaPackage);
+      next = completeDialogue(next, option.resident_id, storyText.mariaPackage, state.day, state.minutes);
       return {
         state: next,
         message: storyText.mariaPackage,
@@ -560,7 +845,7 @@ export function resolveAction(actionType, targetId, state, quantity = 1) {
       if (death) return death;
       let next = advanced.state;
       next = objectiveUpdate(next, [0, 1, 2, 3], 3);
-      next = addConversationEntry(next, option.resident_id, "DIALOGUE", storyText.junRoute);
+      next = completeDialogue(next, option.resident_id, storyText.junRoute, state.day, state.minutes);
       return {
         state: next,
         message: storyText.junRoute,
@@ -571,7 +856,7 @@ export function resolveAction(actionType, targetId, state, quantity = 1) {
     const advanced = advanceSurvivalTime(state, 3, "dialogue");
     const death = deathDuringActivity(advanced, "talking");
     if (death) return death;
-    const next = addConversationEntry(advanced.state, option.resident_id, "DIALOGUE", message);
+    const next = completeDialogue(advanced.state, option.resident_id, message, state.day, state.minutes);
     return { state: next, message };
   }
 
@@ -700,6 +985,89 @@ export function syncProtectedDatabase(db, state, action, resetHistory = false) {
       state.discoveries.clueIds.forEach((id) => addDiscovery.run(["clue", id]));
     } finally {
       addDiscovery.free();
+    }
+    db.run("DELETE FROM gossip_questions WHERE player_id = 1");
+    db.run("DELETE FROM social_history WHERE player_id = 1");
+    db.run("DELETE FROM relationship_discoveries WHERE player_id = 1");
+    db.run("DELETE FROM player_gossip WHERE player_id = 1");
+    db.run("DELETE FROM player_relationships WHERE player_id = 1");
+    const addRelationship = db.prepare(`INSERT INTO player_relationships
+      (player_id, resident_id, relationship_score, trust, friendship_status,
+       last_interaction_day, last_relationship_gain_day)
+      VALUES (1, ?, ?, ?, ?, ?, ?)`);
+    const addRelationshipDiscovery = db.prepare(`INSERT INTO relationship_discoveries
+      (player_id, resident_id, gossip_id) VALUES (1, ?, ?)`);
+    try {
+      state.relationships.forEach((relationship) => {
+        addRelationship.run([
+          relationship.residentId,
+          relationship.score,
+          relationship.trust,
+          relationship.friendshipStatus,
+          relationship.lastInteractionDay,
+          relationship.lastRelationshipGainDay,
+        ]);
+        relationship.discoveredInfoIds.forEach((gossipId) =>
+          addRelationshipDiscovery.run([relationship.residentId, gossipId]));
+      });
+    } finally {
+      addRelationship.free();
+      addRelationshipDiscovery.free();
+    }
+    const addGossip = db.prepare(`INSERT INTO player_gossip
+      (player_id, gossip_id, verification_status, heard_day, heard_minutes,
+       last_updated_day, last_updated_minutes)
+      VALUES (1, ?, ?, ?, ?, ?, ?)`);
+    const addGossipQuestion = db.prepare(`INSERT INTO gossip_questions
+      (player_id, gossip_id, resident_id, outcome, asked_day, asked_minutes)
+      VALUES (1, ?, ?, ?, ?, ?)`);
+    try {
+      state.gossipDiscoveries.forEach((discovery) => {
+        addGossip.run([
+          discovery.gossipId,
+          discovery.status,
+          discovery.heardDay,
+          discovery.heardMinutes,
+          discovery.lastUpdatedDay,
+          discovery.lastUpdatedMinutes,
+        ]);
+        const gossip = getGossip(discovery.gossipId);
+        discovery.questionedBy.forEach((residentId) => {
+          const response = gossip.verificationSources.find((entry) =>
+            entry.residentId === residentId);
+          if (response) {
+            addGossipQuestion.run([
+              discovery.gossipId,
+              residentId,
+              response.outcome,
+              discovery.lastUpdatedDay,
+              discovery.lastUpdatedMinutes,
+            ]);
+          }
+        });
+      });
+    } finally {
+      addGossip.free();
+      addGossipQuestion.free();
+    }
+    const addSocialHistory = db.prepare(`INSERT INTO social_history
+      (player_id, social_event_id, action_type, resident_id, gossip_id, day, minutes,
+       relationship_change, trust_change, outcome)
+      VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    try {
+      state.socialHistory.forEach((entry) => addSocialHistory.run([
+        entry.id,
+        entry.actionType,
+        entry.residentId,
+        entry.gossipId,
+        entry.day,
+        entry.minutes,
+        entry.relationshipChange,
+        entry.trustChange,
+        entry.outcome,
+      ]));
+    } finally {
+      addSocialHistory.free();
     }
     db.run("DELETE FROM inventory WHERE player_id = 1");
     const addItem = db.prepare(
@@ -896,7 +1264,11 @@ export function syncProtectedDatabase(db, state, action, resetHistory = false) {
 }
 
 export function applyAction(db, actionType, targetId, state, queryDb, quantity = 1) {
-  const result = resolveAction(actionType, targetId, state, quantity);
+  const resolved = resolveAction(actionType, targetId, state, quantity);
+  const result = {
+    ...resolved,
+    state: normalizeActiveConversation(resolved.state),
+  };
   let publicSynced = false;
   if (queryDb) {
     syncPublicDatabase(queryDb, result.state);

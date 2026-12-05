@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  CloudLightning,
+  CloudRain,
   CloudSun,
   Compass,
   Database,
@@ -19,6 +21,11 @@ import { createInitialGameState } from "./database/gameState.js";
 import { shopProducts } from "./database/shopData.js";
 import { medicalTreatments } from "./database/medicalData.js";
 import { getSurvivalStatus } from "./database/survivalSystem.js";
+import { getBusinessStatus } from "./database/businessData.js";
+import { getResidentWorldStatus } from "./database/npcScheduleData.js";
+import { getWorldPeriodLabel } from "./database/worldTime.js";
+import { getWeatherById } from "./database/weatherSystem.js";
+import { GOSSIP_CATALOG } from "./database/socialData.js";
 import {
   jobs,
   MAX_WORK_SESSIONS_PER_DAY,
@@ -44,6 +51,12 @@ import {
 } from "./systems/archiveSystem.js";
 
 const initialQuery = "SELECT name, location_type, description\nFROM locations;";
+const weatherIcons = {
+  SUNNY: Sun,
+  CLOUDY: CloudSun,
+  RAINY: CloudRain,
+  STORMY: CloudLightning,
+};
 
 function formatTime(minutes) {
   const hour = Math.floor(minutes / 60) % 24;
@@ -63,6 +76,7 @@ export default function App() {
   const locationIdRef = useRef(null);
   const editorLoadRef = useRef(null);
   const gameState = useGameStore((store) => store.gameState);
+  const gameStateRef = useRef(gameState);
   const setGameState = useGameStore((store) => store.setGameState);
   const operationRef = useRef(false);
   const [query, setQuery] = useState(initialQuery);
@@ -84,10 +98,14 @@ export default function App() {
   const [sqlEditorError, setSqlEditorError] = useState("");
   const [worldError, setWorldError] = useState("");
   const currentLocation = locations.find((location) => location.id === gameState.character.locationId);
-  const localResidents = residents.filter((person) => person.location_id === gameState.character.locationId);
+  const localResidents = residents.filter((person) =>
+    getResidentWorldStatus(person.id, gameState.minutes).locationId === gameState.character.locationId);
   const survivalStatus = getSurvivalStatus(gameState.character, gameState.illness);
+  const weather = getWeatherById(gameState.weather);
+  const WeatherIcon = weatherIcons[weather?.id] ?? CloudSun;
 
   locationIdRef.current = gameState.character.locationId;
+  gameStateRef.current = gameState;
 
   const requestSqlEditor = useCallback(() => {
     if (SqlEditor || editorLoadRef.current) return;
@@ -169,7 +187,10 @@ export default function App() {
       const game = createWorldGame(mountRef.current);
       gameRef.current = game;
       game.events.once("barangay-ready", (scene) => {
-        if (active) scene.movePlayer(locationIdRef.current, false);
+        if (active) {
+          scene.movePlayer(locationIdRef.current, false);
+          scene.updateWorld(gameStateRef.current);
+        }
       });
     }).catch((caught) => {
       if (active) setWorldError(caught instanceof Error ? caught.message : "Could not load the barangay world.");
@@ -256,7 +277,10 @@ export default function App() {
       }
     });
     const scene = gameRef.current?.scene.getScene("Barangay");
-    if (scene?.sys.isActive()) scene.movePlayer(gameState.character.locationId);
+    if (scene?.sys.isActive()) {
+      scene.movePlayer(gameState.character.locationId);
+      scene.updateWorld(gameState);
+    }
     return () => {
       active = false;
     };
@@ -350,7 +374,8 @@ export default function App() {
           <span className="header-divider" />
           <span className="day-chip">DAY {String(gameState.day).padStart(2, "0")}</span>
           <span className="time-chip">{formatTime(gameState.minutes)}</span>
-          <span className="weather-chip"><Sun size={15} /> {gameState.weather}</span>
+          <span className="day-chip">{getWorldPeriodLabel(gameState.minutes).toUpperCase()}</span>
+          <span className="weather-chip"><WeatherIcon size={15} /> {weather?.displayName ?? "Unknown weather"}</span>
         </div>
         <div className="header-actions">
           <button className="save-button" onClick={saveNow} disabled={!saveWritable || busy || gameState.character.health <= 0} title="Save now"><Save size={15} /> Save</button>
@@ -383,6 +408,7 @@ export default function App() {
                 <button type="button" onClick={() => setSelectedArchive(null)}>Close</button>
               </div>
               <p>Day {selectedArchive.state?.day ?? "?"} · {locations.find((location) => location.id === selectedArchive.state?.character?.locationId)?.name ?? "Unknown location"}</p>
+              <p>Weather: {getWeatherById(selectedArchive.state?.weather)?.displayName ?? selectedArchive.state?.weather ?? "Unknown"}</p>
               <p>Money: ₱{selectedArchive.state?.character?.money ?? "?"} · Quest: {selectedArchive.state?.quest?.status ?? "unknown"}</p>
               {selectedArchive.outcome === "death" && (
                 <p>Life ended from {selectedArchive.deathCause ?? "unknown causes"} · Final health {selectedArchive.state?.character?.health ?? "?"}/100</p>
@@ -394,6 +420,7 @@ export default function App() {
                 <p>Final illness: {selectedArchive.state.illness.type.replaceAll("_", " ")} ({selectedArchive.state.illness.severity})</p>
               )}
               <p>Treatments received: {selectedArchive.state?.treatmentHistory?.length ?? 0}</p>
+              <p>Social records: {selectedArchive.state?.relationships?.filter((entry) => entry.score > 0).length ?? 0} relationships developed · {selectedArchive.state?.gossipDiscoveries?.length ?? 0} rumors heard</p>
               {(selectedArchive.state?.inventory ?? []).length > 0 && (
                 <p>Inventory: {selectedArchive.state.inventory.map((item) => `${item.item_name} × ${item.quantity}`).join(", ")}</p>
               )}
@@ -458,7 +485,7 @@ export default function App() {
             </div>
             <details className="survival-examples">
               <summary>Food and sleep · SQL actions</summary>
-              <p>Eating quantity is optional and capped at 10 per action. Sleep is currently available only at approved rest locations; home is free.</p>
+              <p>Eating quantity is optional and capped at 10 per action. Sleep is available at approved rest locations; home is free and the Boarding House costs ₱30.</p>
               <pre>{`SELECT product_id, product_name, hunger_restore
 FROM food_items;`}</pre>
               <pre>{`INSERT INTO player_actions (action_type, target_id, quantity)
@@ -467,6 +494,8 @@ VALUES ('EAT_ITEM', 4, 2);`}</pre>
 FROM rest_locations;`}</pre>
               <pre>{`INSERT INTO player_actions (action_type, target_id)
 VALUES ('SLEEP', 1);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('SLEEP', 15);`}</pre>
             </details>
           </section>
         </section>
@@ -497,10 +526,17 @@ VALUES ('SLEEP', 1);`}</pre>
             </ol>
           </section>
 
+          <SocialPanel
+            relationships={gameState.relationships}
+            residentIds={gameState.discoveries.residentIds}
+            gossipDiscoveries={gameState.gossipDiscoveries}
+          />
+
           {gameState.character.locationId === 2 && (
             <StorePanel
               inventory={gameState.inventory}
               money={gameState.character.money}
+              minutes={gameState.minutes}
               products={shopProducts}
               result={result}
               error={error}
@@ -513,6 +549,7 @@ VALUES ('SLEEP', 1);`}</pre>
               money={gameState.character.money}
               health={gameState.character.health}
               energy={gameState.character.energy}
+              minutes={gameState.minutes}
               illness={gameState.illness}
               treatmentHistory={gameState.treatmentHistory}
               treatments={medicalTreatments}
@@ -535,8 +572,23 @@ VALUES ('SLEEP', 1);`}</pre>
             </div>
             <p className="terminal-hint">Read public records or submit a validated action. SQL is the only way to play.</p>
             <div className="table-tags">
-              {["locations", "residents", "dialogue_options", "clues", "quests", "quest_objectives", "player_status", "conversation_history", "shop_inventory", "inventory", "available_jobs", "food_items", "available_treatments", "rest_locations"].map((name) => <span key={name}>{name}</span>)}
+              {["locations", "residents", "resident_status", "world_clock", "weather_status", "weather_activity_status", "business_status", "dialogue_options", "my_relationships", "available_gossip", "my_gossip", "clues", "quests", "quest_objectives", "player_status", "conversation_history", "shop_inventory", "inventory", "available_jobs", "food_items", "available_treatments", "rest_locations"].map((name) => <span key={name}>{name}</span>)}
             </div>
+            <details className="world-status-examples">
+              <summary>World status · public SQL</summary>
+              <pre>{`SELECT day, time_text, period FROM world_clock;`}</pre>
+              <pre>{`SELECT weather_id, display_name, description, next_change_day, next_change_minutes
+FROM weather_status;`}</pre>
+              <pre>{`SELECT action_type, location_name, activity, weather_available, reason
+FROM weather_activity_status
+ORDER BY location_id;`}</pre>
+              <pre>{`SELECT resident_id, name, location_name, activity, is_available
+FROM resident_status
+ORDER BY resident_id;`}</pre>
+              <pre>{`SELECT business_name, operating_hours, status
+FROM business_status
+ORDER BY location_id;`}</pre>
+            </details>
             <form
               onSubmit={(event) => { event.preventDefault(); executeQuery(); }}
               onKeyDown={(event) => {
@@ -614,6 +666,66 @@ VALUES ('SLEEP', 1);`}</pre>
   );
 }
 
+function SocialPanel({ relationships, residentIds, gossipDiscoveries }) {
+  const knownRelationships = relationships
+    .filter((entry) => residentIds.includes(entry.residentId))
+    .map((entry) => ({
+      ...entry,
+      resident: residents.find((resident) => resident.id === entry.residentId),
+    }))
+    .filter((entry) => entry.resident);
+  const heardRumors = [...gossipDiscoveries].reverse().slice(0, 3).map((discovery) => ({
+    discovery,
+    gossip: GOSSIP_CATALOG.find((entry) => entry.id === discovery.gossipId),
+  })).filter((entry) => entry.gossip);
+
+  return (
+    <section className="social-panel" aria-label="Relationships and rumors">
+      <div className="social-heading">
+        <div><div className="overline">COMMUNITY · SOCIAL RECORD</div><h3>Relationships & Gossip</h3></div>
+        <span>{knownRelationships.length} known</span>
+      </div>
+      <div className="social-list">
+        {knownRelationships.length
+          ? knownRelationships.map(({ resident, ...relationship }) => (
+            <div className="social-resident" key={resident.id}>
+              <span>{resident.name}<small>{relationship.friendshipStatus}</small></span>
+              <span className="social-score">{relationship.score} · trust {relationship.trust}</span>
+            </div>
+          ))
+          : <p className="social-empty">Meet neighbors through SQL conversations to establish relationships.</p>}
+      </div>
+      <div className="rumor-list">
+        <div className="social-subheading">RECENTLY HEARD</div>
+        {heardRumors.length
+          ? heardRumors.map(({ discovery, gossip }) => (
+            <article className="rumor-entry" key={gossip.id}>
+              <div><strong>{gossip.title}</strong><span>{discovery.status.toUpperCase()} · {gossip.reliability} reliability</span></div>
+              <p>{gossip.content}</p>
+            </article>
+          ))
+          : <p className="social-empty">No rumors heard in this life yet.</p>}
+      </div>
+      <details className="social-examples">
+        <summary>Social interactions · SQL only</summary>
+        <p>Talk to a present resident first. Rumors and responses depend on who is present and what you have discovered.</p>
+        <pre>{`SELECT resident_id, name, relationship_score, trust, friendship_status
+FROM my_relationships;`}</pre>
+        <pre>{`SELECT gossip_id, title, source_name, reliability, discovery_status
+FROM available_gossip;`}</pre>
+        <pre>{`SELECT gossip_id, title, content, verification_status
+FROM my_gossip;`}</pre>
+        <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('LISTEN_GOSSIP', 1);`}</pre>
+        <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('ASK_ABOUT', 1);`}</pre>
+        <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('INVESTIGATE_GOSSIP', 1);`}</pre>
+      </details>
+    </section>
+  );
+}
+
 function StatusMeter({ icon, label, value, tone, suffix }) {
   return (
     <div className={`meter-status ${tone}`}>
@@ -642,7 +754,8 @@ function QueryTables({ tables }) {
   ));
 }
 
-function StorePanel({ inventory, money, products, result, error, storeInventory }) {
+function StorePanel({ inventory, money, minutes, products, result, error, storeInventory }) {
+  const business = getBusinessStatus(2, minutes);
   const storeMessage = result?.type === "action" &&
     ["BUY_ITEM", "SELL_ITEM"].includes(result.actionType)
     ? result.message
@@ -656,7 +769,7 @@ function StorePanel({ inventory, money, products, result, error, storeInventory 
     <section className="store-panel" aria-label="Aling Maria's Sari-Sari Store">
       <div className="store-heading">
         <div><div className="overline">BUSINESS · LOCATION 2</div><h3>Aling Maria's Store</h3></div>
-        <strong>₱{money}</strong>
+        <div><strong>₱{money}</strong><small>{business.status} · {business.operatingHours}</small></div>
       </div>
       <p className="store-intro">Everyday essentials · Buyback is 50% of the listed price, rounded down.</p>
       <div className="store-table-wrap">
@@ -691,7 +804,8 @@ VALUES ('SELL_ITEM', 1);`}</pre></div>
   );
 }
 
-function MedicalPanel({ money, health, energy, illness, treatmentHistory, treatments, result, error }) {
+function MedicalPanel({ money, health, energy, minutes, illness, treatmentHistory, treatments, result, error }) {
+  const business = getBusinessStatus(10, minutes);
   const treatmentMessage = result?.type === "action" && result.actionType === "MEDICAL_TREATMENT"
     ? result.message
     : error || "Inspect treatment options, then use SQL to request care.";
@@ -700,7 +814,7 @@ function MedicalPanel({ money, health, energy, illness, treatmentHistory, treatm
     <section className="health-center-panel" aria-label="Barangay Health Center">
       <div className="health-center-heading">
         <div><div className="overline">COMMUNITY CARE · LOCATION 10</div><h3>Barangay Health Center</h3></div>
-        <strong>₱{money}</strong>
+        <div><strong>₱{money}</strong><small>{business.status} · {business.operatingHours}</small></div>
       </div>
       <p className="health-center-status">
         Health {health}/100 · Energy {energy}/100 · {illness ? `${illness.type.replaceAll("_", " ")} (${illness.severity})` : "Healthy"}

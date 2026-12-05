@@ -9,7 +9,13 @@ import {
   listArchivedLives,
 } from "../src/systems/archiveSystem.js";
 import { ARCHIVE_FORMAT_VERSION } from "../src/systems/archiveSystem.js";
-import { loadGame, saveGame, validateSave } from "../src/systems/saveSystem.js";
+import {
+  loadGame,
+  saveGame,
+  SAVE_FORMAT_VERSION,
+  validateSave,
+} from "../src/systems/saveSystem.js";
+import { getWeatherAt } from "../src/database/weatherSystem.js";
 
 async function clearSaveDatabase() {
   await new Promise((resolve, reject) => {
@@ -111,6 +117,71 @@ describe("IndexedDB save system", () => {
     expect(await loadGame()).toEqual(state);
   });
 
+  it("persists social records and isolates them from a new character life", async () => {
+    let state = createInitialGameState();
+    state.character.locationId = 9;
+    state.minutes = 1080;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    state = resolveAction("TALK", 10, state).state;
+    state = resolveAction("LISTEN_GOSSIP", 1, state).state;
+    expect(validateSave(state)).toBe(true);
+
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+    await archiveAndStartNewGame(state);
+    const [archive] = await listArchivedLives();
+    expect(archive.state.gossipDiscoveries).toMatchObject([{ gossipId: 1, status: "heard" }]);
+    expect(archive.state.relationships.find((entry) => entry.residentId === 10))
+      .toMatchObject({ score: 2, trust: 1 });
+
+    const freshLife = createInitialGameState();
+    expect(freshLife.gossipDiscoveries).toEqual([]);
+    expect(freshLife.socialHistory).toEqual([]);
+    expect(freshLife.relationships.find((entry) => entry.residentId === 10))
+      .toMatchObject({ score: 0, trust: 0, friendshipStatus: "Stranger" });
+    await saveGame(freshLife);
+    expect(await loadGame()).toEqual(freshLife);
+  });
+
+  it("upgrades version seven saves with fresh social state", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.relationships;
+    delete legacy.gossipDiscoveries;
+    delete legacy.socialHistory;
+    await writeRawSave({ id: "active", version: 7, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored.relationships).toHaveLength(18);
+    expect(restored.gossipDiscoveries).toEqual([]);
+    expect(restored.socialHistory).toEqual([]);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+  });
+
+  it("restores a rumor verified by a newly discovered quest clue", async () => {
+    let state = resolveAction("TRAVEL", 2, createInitialGameState()).state;
+    state = resolveAction("TALK", 1, state).state;
+    state = resolveAction("ACCEPT_QUEST", 1, state).state;
+    state = resolveAction("DIALOGUE", 1, state).state;
+    state = resolveAction("LISTEN_GOSSIP", 5, state).state;
+    state = resolveAction("TRAVEL", 5, state).state;
+    expect(state.gossipDiscoveries[0]).toMatchObject({ gossipId: 5, status: "verified" });
+    expect(validateSave(state)).toBe(true);
+
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+  });
+
+  it("preserves existing saves when a conversation becomes stale under the new schedule", async () => {
+    const state = createInitialGameState();
+    state.character.locationId = 2;
+    state.minutes = 1260;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    state.activeConversation = 1;
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+  });
+
   it("persists purchase and sale balances, inventory, and store stock", async () => {
     let state = createInitialGameState();
     state = resolveAction("TRAVEL", 2, state).state;
@@ -159,6 +230,50 @@ describe("IndexedDB save system", () => {
     expect(await loadGame()).toEqual(state);
     expect(state.foodConsumptions).toMatchObject([{ productId: 4, hungerRestored: 2 }]);
     expect(state.sleepSessions).toMatchObject([{ durationMinutes: 480, endDay: 2, endMinutes: 340 }]);
+  });
+
+  it("migrates version six weather and retains it in the archived life", async () => {
+    const legacy = createInitialGameState();
+    legacy.day = 3;
+    legacy.minutes = 720;
+    legacy.weather = "Sunny";
+    await writeRawSave({ id: "active", version: 6, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored.weather).toBe("STORMY");
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+    await archiveAndStartNewGame(restored);
+
+    const [archive] = await listArchivedLives();
+    expect(archive.state.weather).toBe("STORMY");
+    expect(createInitialGameState()).toMatchObject({
+      day: 1,
+      minutes: 480,
+      weather: "SUNNY",
+      illness: null,
+      treatmentHistory: [],
+      inventory: [],
+      currentEmployment: null,
+      character: { money: 500 },
+    });
+  });
+
+  it("round-trips a new location, its resident, and a paid boarding-house rest", async () => {
+    let state = createInitialGameState();
+    for (const locationId of [13, 6, 5, 8, 15]) {
+      state = resolveAction("TRAVEL", locationId, state).state;
+    }
+    state = resolveAction("TALK", 15, state).state;
+    state = resolveAction("SLEEP", 15, state).state;
+
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+    expect(state).toMatchObject({
+      character: { locationId: 15, money: 470, energy: 100 },
+      discoveries: { residentIds: [15] },
+      sleepSessions: [{ locationId: 15, costPesos: 30 }],
+    });
   });
 
   it("round-trips multiple units consumed in one recorded food action", async () => {
@@ -283,6 +398,7 @@ describe("IndexedDB save system", () => {
   it("archives the existing life before replacing the active save", async () => {
     const oldLife = createInitialGameState();
     oldLife.day = 4;
+    oldLife.weather = getWeatherAt(oldLife.day, oldLife.minutes).id;
     await saveGame(oldLife);
     await archiveAndStartNewGame(createInitialGameState());
     expect(await loadGame()).toBeNull();
@@ -296,6 +412,7 @@ describe("IndexedDB save system", () => {
   it("archives the exact deceased record and preserves earlier lives", async () => {
     let previousLife = createInitialGameState();
     previousLife.day = 3;
+    previousLife.weather = getWeatherAt(previousLife.day, previousLife.minutes).id;
     await saveGame(previousLife);
     await archiveAndStartNewGame(createInitialGameState());
 
@@ -414,7 +531,7 @@ describe("IndexedDB save system", () => {
       discoveries: { residentIds: [], clueIds: [] },
       conversationHistory: [],
     });
-    expect((await readRawSave()).version).toBe(6);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
   });
 
   it("migrates version 2 saves with the initial store state and preserves their progress", async () => {
@@ -436,7 +553,7 @@ describe("IndexedDB save system", () => {
       storeInventory: expect.arrayContaining([{ productId: 1, stock: 30 }]),
       storeTransactions: [],
     });
-    expect((await readRawSave()).version).toBe(6);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
   });
 
   it("migrates version 3 saves that have no employment or survival data", async () => {
@@ -458,7 +575,7 @@ describe("IndexedDB save system", () => {
       foodConsumptions: [],
       sleepSessions: [],
     });
-    expect((await readRawSave()).version).toBe(6);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
   });
 
   it("migrates version 4 saves without survival tracking fields", async () => {
@@ -474,7 +591,7 @@ describe("IndexedDB save system", () => {
       foodConsumptions: [],
       sleepSessions: [],
     });
-    expect((await readRawSave()).version).toBe(6);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
   });
 
   it("migrates version 5 saves with no illness or treatment records", async () => {
@@ -490,7 +607,7 @@ describe("IndexedDB save system", () => {
       treatmentHistory: [],
       survival: { illnessRiskMinutes: 0 },
     });
-    expect((await readRawSave()).version).toBe(6);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
   });
 
   it("preserves discovery and conversation fields already present in a legacy record", async () => {

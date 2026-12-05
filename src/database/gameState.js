@@ -1,5 +1,7 @@
 import { quest } from "./storyData.js";
 import { createInitialStoreInventory } from "./shopData.js";
+import { getWeatherAt } from "./weatherSystem.js";
+import { createInitialRelationships } from "./socialSystem.js";
 
 export function createInitialGameState() {
   return {
@@ -13,7 +15,7 @@ export function createInitialGameState() {
     },
     day: 1,
     minutes: 480,
-    weather: "Sunny",
+    weather: getWeatherAt(1, 480).id,
     quest: {
       id: quest.id,
       title: quest.title,
@@ -44,6 +46,9 @@ export function createInitialGameState() {
       residentIds: [],
       clueIds: [],
     },
+    relationships: createInitialRelationships(),
+    gossipDiscoveries: [],
+    socialHistory: [],
     conversationHistory: [],
   };
 }

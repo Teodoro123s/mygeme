@@ -21,6 +21,46 @@ Create a production build with `npm run build`.
 
 The map is for exploring visually; buildings and residents are not gameplay buttons. Hover over residents for a name and occupation, then use SQL to interact. The editor supports SQL syntax highlighting, query history, example queries, and Ctrl+Enter (Cmd+Enter on macOS).
 
+## Dynamic world
+
+The saved in-game clock determines the world period: Morning (5:00 AM–11:59 AM), Afternoon (12:00 PM–4:59 PM), Evening (5:00 PM–8:59 PM), and Night (9:00 PM–4:59 AM). Time and day continue to use the existing game clock and persist with the save. Residents move to deterministic period-based locations; their current activity and availability are visible, but future schedule entries are not queryable.
+
+Inspect the current world through read-only SQL:
+
+```sql
+SELECT day, time_text, period
+FROM world_clock;
+```
+
+```sql
+SELECT resident_id, name, location_name, activity, is_available
+FROM resident_status
+ORDER BY resident_id;
+```
+
+```sql
+SELECT business_name, operating_hours, status
+FROM business_status
+ORDER BY location_id;
+```
+
+Businesses publish and enforce their hours: the Sari-Sari Store (5:00 AM–9:00 PM), Public Market (5:00 AM–5:00 PM), Carinderia (6:00–9:00 AM, 11:00 AM–2:00 PM, and 5:00–9:00 PM), Rice Farm (6:00 AM–6:00 PM), Transport Terminal (5:00 AM–9:00 PM), Health Center (8:00 AM–5:00 PM), Internet Café (9:00 AM–9:00 PM), and Boarding House (open 24 hours). Buying, selling, treatment, and work require the corresponding business to be open; a work session must fit entirely within both the job shift and workplace hours. TALK also checks the resident's current scheduled location and availability.
+
+Weather is deterministic and follows the in-game clock in six-hour intervals. Day 1 is stormy from midnight to 5:59 AM, sunny from 6:00 AM to 11:59 AM, cloudy from noon to 5:59 PM, and rainy from 6:00 PM onward; the four-condition sequence rotates by one condition each new day. It is saved with the game and is also derived from the saved day and time. Rain and storms pause Rice Farm field work only; covered Carinderia and Health Center activities remain weather-available, and weather never causes health damage.
+
+Inspect the current weather and its activity effects with read-only SQL:
+
+```sql
+SELECT weather_id, display_name, description, next_change_day, next_change_minutes
+FROM weather_status;
+```
+
+```sql
+SELECT action_type, location_name, activity, weather_available, reason
+FROM weather_activity_status
+ORDER BY location_id;
+```
+
 Start with public data:
 
 ```sql
@@ -122,7 +162,7 @@ VALUES ('EAT_ITEM', 4, 2);
 
 Quantity is optional, must be a positive whole number, and is capped at 10 per action; inventory must contain the requested quantity. Bread restores 24 hunger per unit, Instant Noodles 30, Canned Sardines 40, and Rice (1 kg) 55. Eating takes five in-game minutes per unit and cannot lower hunger below zero.
 
-Sleep is allowed at configured rest locations only. Home (`location_id = 1`) remains the sole approved location and is free; the public `rest_locations` table describes the rule:
+Sleep is allowed at configured rest locations only. Home (`location_id = 1`) is free; the Boarding House (`location_id = 15`) costs ₱30 per sleep. The public `rest_locations` table describes the rule:
 
 ```sql
 SELECT location_id, location_name, rest_type, cost_pesos
@@ -132,6 +172,13 @@ FROM rest_locations;
 ```sql
 INSERT INTO player_actions (action_type, target_id)
 VALUES ('SLEEP', 1);
+```
+
+At the Boarding House:
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('SLEEP', 15);
 ```
 
 Sleep lasts eight in-game hours, restores energy, and increases hunger with time. It restores 5 health only when hunger is below 80 afterward. While ill, sleep restores energy to at most 80 if the illness remains active; illness that naturally resolves during sleep no longer limits recovery. Consumption and completed sleep sessions are recorded in protected histories and preserved in saves and archives.
@@ -169,11 +216,11 @@ SELECT id, name, location_id, description
 FROM clues;
 ```
 
-The initial world has ten connected locations: Player's House (`1`), Sari-Sari Store (`2`), Barangay Hall (`3`), School (`4`), Barangay Plaza (`5`), Public Market (`6`), Carinderia (`7`), Rice Farm (`8`), Transport Terminal (`9`), and Barangay Health Center (`10`). Six residents have distinct occupations and personalities. The introductory quest, **The Missing Package**, requires accepting Aling Maria's request, using her dialogue clue, investigating the receipt, asking Jun about the route, and finding the package at school. Completion awards ₱100.
+The barangay has fifteen connected locations: Player's House (`1`), Sari-Sari Store (`2`), Barangay Hall (`3`), School (`4`), Barangay Plaza (`5`), Public Market (`6`), Carinderia (`7`), Rice Farm (`8`), Transport Terminal (`9`), Barangay Health Center (`10`), Riverside (`11`), Church (`12`), Residential Area (`13`), Internet Café (`14`), and Boarding House (`15`). Eighteen residents have distinct occupations, personalities, deterministic daily schedules, and resident-owned dialogue options. The Boarding House is an approved paid rest location; other new venues currently support their residents' TALK interactions only. The introductory quest, **The Missing Package**, remains unchanged: accept Aling Maria's request, use her dialogue clue, investigate the receipt, ask Jun about the route, and find the package at school. Completion awards ₱100.
 
 ## Discovery and query limits
 
-The public query database is a trusted projection, not a copy of the protected game database. At a fresh start, it contains the world map, connections, quest summary, a single safe `player_status` row (health, hunger, energy, money, location, day, time, weather, and current illness), the store catalog and stock, the player's item quantities, read-only `available_jobs` and `available_treatments` boards, and the configured `rest_locations`. Residents are exposed only at the current location. Dialogue choices require an active conversation and quest prerequisites; objectives are revealed progressively after quest acceptance; clues appear only after reaching their discovery point; `conversation_history` contains only conversations the player has already had.
+The public query database is a trusted projection, not a copy of the protected game database. At a fresh start, it contains the world map, connections, quest summary, a single safe `player_status` row (health, hunger, energy, money, location, day, time, weather, and current illness), the current `world_clock`, current `weather_status` and `weather_activity_status`, current resident locations and activity in `resident_status`, current operating status in `business_status`, the store catalog and stock, the player's item quantities, read-only `available_jobs` and `available_treatments` boards, and the configured `rest_locations`. The detailed `residents` table remains scoped to the current location; `resident_status` exposes only public identities and current presence, not future schedules, private dialogue, or story secrets. Dialogue choices require an active conversation and quest prerequisites; objectives are revealed progressively after quest acceptance; clues appear only after reaching their discovery point; `conversation_history` contains only conversations the player has already had.
 
 Player SQL is read-only and limited to one statement, 2,048 characters, 128 AST nodes / 12 levels of nesting, 20 result columns, 200 rows, and 64 KiB of returned data. Recursive CTEs and unapproved SQL functions are rejected. The only state-changing statement is the validated `player_actions` form. SQL parsing, validation, and SQLite execution run in a Web Worker; a 1.5-second execution deadline terminates the worker, and the next query recreates it from the last acknowledged game state. Worker initialization has a separate 15-second deadline. These limits protect normal gameplay execution, not a hostile owner of the browser.
 
@@ -181,7 +228,7 @@ Player SQL is read-only and limited to one statement, 2,048 characters, 128 AST 
 
 The SQL parser accepts one statement at a time. `SELECT` queries execute against a separate SQLite database with `query_only` enabled. Both databases are owned by the SQL worker; protected player state, discoveries, conversations, quest completion, inventory, and action history cannot be queried or modified through the SQL terminal. After a validated action is committed in the worker, its response updates React and Phaser. If the worker is terminated before acknowledging an action, that worker's in-memory database is discarded and the saved game is unchanged.
 
-State changes use `INSERT INTO player_actions (action_type, target_id) VALUES ('ACTION', id)`; `EAT_ITEM` also accepts an optional `quantity` column. The action processor checks target types, connectivity, resident location, dialogue context, quest order, store and health-center locations, product stock, available money, owned food, medical eligibility, job location, work hours, energy, and daily session limits before applying changes in a protected SQLite transaction. Wage payments are keyed to completed work sessions; quest progress is monotonic, and duplicate clues cannot replay rewards. Invalid actions do not update the game state or consume time.
+State changes use `INSERT INTO player_actions (action_type, target_id) VALUES ('ACTION', id)`; `EAT_ITEM` also accepts an optional `quantity` column. The action processor checks target types, connectivity, scheduled resident location and availability, dialogue context, quest order, store and health-center locations and hours, product stock, available money, owned food, medical eligibility, job location, full-session work hours, energy, and daily session limits before applying changes in a protected SQLite transaction. Wage payments are keyed to completed work sessions; quest progress is monotonic, and duplicate clues cannot replay rewards. Invalid actions do not update the game state or consume time.
 
 This is a client-only single-player prototype, not a tamper-proof service: a user with browser developer tools can inspect or alter local JavaScript and IndexedDB data. The SQL terminal boundary protects ordinary in-game queries, not a hostile owner of the browser. The underlying protected inventory, fixed product data, store stock, transaction history, and player money cannot be read or changed through player SQL; `inventory` is a read-only projection of item names and quantities.
 

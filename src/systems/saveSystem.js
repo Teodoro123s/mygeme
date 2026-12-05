@@ -11,8 +11,11 @@ import { quest } from "../database/storyData.js";
 import { foodItems, MAX_EAT_QUANTITY } from "../database/foodData.js";
 import { ILLNESS_TYPES, medicalTreatments } from "../database/medicalData.js";
 import { getSleepLocation, SURVIVAL_RULES } from "../database/survivalSystem.js";
+import { getWeatherAt } from "../database/weatherSystem.js";
+import { GOSSIP_CATALOG } from "../database/socialData.js";
+import { createInitialRelationships, getFriendshipStatus } from "../database/socialSystem.js";
 import { ACTIVE_SAVE_ID, openSaveDatabase } from "./saveDatabase.js";
-export const SAVE_FORMAT_VERSION = 6;
+export const SAVE_FORMAT_VERSION = 8;
 
 export async function loadGame() {
   const db = await openSaveDatabase();
@@ -27,7 +30,7 @@ export async function loadGame() {
       }
       try {
         const needsUpgrade = record.version === undefined ||
-          [1, 2, 3, 4, 5].includes(record.version);
+          [1, 2, 3, 4, 5, 6, 7].includes(record.version);
         if (record.version !== undefined && !needsUpgrade && record.version !== SAVE_FORMAT_VERSION) {
           throw new Error("This save uses an unsupported version. It was kept and not overwritten.");
         }
@@ -122,6 +125,9 @@ export function validateSave(value) {
       objective.complete === (index < expectedCompletedObjectives)),
   );
   const discoveries = value.discoveries;
+  const validClock = Number.isInteger(day) && day >= 1 &&
+    Number.isInteger(minutes) && minutes >= 0 && minutes < 1440;
+  const validWeather = validClock && weather === getWeatherAt(day, minutes).id;
   const validDiscoveries = Boolean(
     discoveries &&
     Array.isArray(discoveries.residentIds) &&
@@ -142,6 +148,7 @@ export function validateSave(value) {
       typeof entry.message === "string" && entry.message.length <= 2000 &&
       Number.isInteger(entry.day) && entry.day >= 1 &&
       Number.isInteger(entry.minutes) && entry.minutes >= 0 && entry.minutes < 1440);
+  const validSocialState = validateSocialState(value, day, minutes);
   const earnedWages = validateEmployment(value, day, minutes);
   const validSurvival = validateSurvival(value);
   const validIllness = validateIllness(value.illness, day, minutes);
@@ -151,22 +158,167 @@ export function validateSave(value) {
     validateEconomy(value, day, quest?.status === "completed", earnedWages);
   return Boolean(
     validCharacter &&
-    Number.isInteger(day) && day >= 1 &&
-    Number.isInteger(minutes) && minutes >= 0 && minutes < 1440 &&
-    typeof weather === "string" &&
+    validClock &&
+    validWeather &&
     validQuestProgress &&
     validDiscoveries &&
     validConversationHistory &&
+    validSocialState &&
     validSurvival &&
     validIllness &&
     validSurvivalHistory &&
     validTreatmentHistory &&
     validEconomy &&
     (value.activeConversation === null ||
-      residents.some((resident) => resident.id === value.activeConversation)) &&
-    (value.activeConversation === null ||
-      residentsAtLocation(value.activeConversation, character.locationId)),
+      residents.some((resident) => resident.id === value.activeConversation)),
   );
+}
+
+function validateSocialState(state, day, minutes) {
+  const { relationships, gossipDiscoveries, socialHistory, discoveries } = state;
+  if (
+    !discoveries ||
+    !Array.isArray(discoveries.clueIds) ||
+    !Array.isArray(relationships) ||
+    relationships.length !== residents.length ||
+    !Array.isArray(gossipDiscoveries) ||
+    gossipDiscoveries.length > GOSSIP_CATALOG.length ||
+    !Array.isArray(socialHistory) ||
+    socialHistory.length > 200
+  ) return false;
+
+  const knownResidents = new Set(residents.map((resident) => resident.id));
+  const knownGossip = new Map(GOSSIP_CATALOG.map((gossip) => [gossip.id, gossip]));
+  const relationshipByResident = new Map();
+  for (const relationship of relationships) {
+    if (
+      !relationship ||
+      !knownResidents.has(relationship.residentId) ||
+      relationshipByResident.has(relationship.residentId) ||
+      !Number.isInteger(relationship.score) ||
+      relationship.score < 0 || relationship.score > 100 ||
+      !Number.isInteger(relationship.trust) ||
+      relationship.trust < 0 || relationship.trust > 100 ||
+      relationship.friendshipStatus !== getFriendshipStatus(relationship.score) ||
+      !Array.isArray(relationship.discoveredInfoIds) ||
+      new Set(relationship.discoveredInfoIds).size !== relationship.discoveredInfoIds.length
+    ) return false;
+    const validInteractionDay = relationship.lastInteractionDay === null ||
+      (Number.isInteger(relationship.lastInteractionDay) &&
+        relationship.lastInteractionDay >= 1 && relationship.lastInteractionDay <= day);
+    const validGainDay = relationship.lastRelationshipGainDay === null ||
+      (Number.isInteger(relationship.lastRelationshipGainDay) &&
+        relationship.lastRelationshipGainDay >= 1 &&
+        relationship.lastRelationshipGainDay <= day &&
+        validInteractionDay &&
+        relationship.lastRelationshipGainDay <= relationship.lastInteractionDay);
+    if (!validInteractionDay || !validGainDay) return false;
+    relationshipByResident.set(relationship.residentId, relationship);
+  }
+  if (relationshipByResident.size !== knownResidents.size) return false;
+
+  const gossipById = new Map();
+  const now = day * 1440 + minutes;
+  const historyTruncated = socialHistory.length === 200 && socialHistory[0]?.id > 1;
+  for (const discovery of gossipDiscoveries) {
+    const gossip = knownGossip.get(discovery?.gossipId);
+    if (
+      !discovery ||
+      !gossip ||
+      gossipById.has(discovery.gossipId) ||
+      discovery.sourceResidentId !== gossip.sourceResidentId ||
+      !["heard", "questioned", "verified", "disproven"].includes(discovery.status) ||
+      !Array.isArray(discovery.questionedBy) ||
+      new Set(discovery.questionedBy).size !== discovery.questionedBy.length ||
+      discovery.questionedBy.some((residentId) =>
+        !gossip.verificationSources.some((source) => source.residentId === residentId)) ||
+      !Number.isInteger(discovery.heardDay) || discovery.heardDay < 1 ||
+      !Number.isInteger(discovery.heardMinutes) || discovery.heardMinutes < 0 ||
+      discovery.heardMinutes >= 1440 ||
+      !Number.isInteger(discovery.lastUpdatedDay) || discovery.lastUpdatedDay < 1 ||
+      !Number.isInteger(discovery.lastUpdatedMinutes) || discovery.lastUpdatedMinutes < 0 ||
+      discovery.lastUpdatedMinutes >= 1440
+    ) return false;
+    const heardAt = discovery.heardDay * 1440 + discovery.heardMinutes;
+    const updatedAt = discovery.lastUpdatedDay * 1440 + discovery.lastUpdatedMinutes;
+    if (heardAt > updatedAt || updatedAt > now) return false;
+    const askedResponses = gossip.verificationSources.filter((source) =>
+      discovery.questionedBy.includes(source.residentId));
+    if (
+      (discovery.status === "heard" && askedResponses.length > 0) ||
+      (discovery.status === "questioned" &&
+        !askedResponses.some((source) => source.outcome === "questioned"))
+    ) return false;
+    if (discovery.status === "verified") {
+      const sourceVerified = askedResponses.some((source) => source.outcome === "verified");
+      const clueVerified = Number.isInteger(gossip.relatedClueId) &&
+        discoveries.clueIds.includes(gossip.relatedClueId);
+      const investigated = socialHistory.some((entry) =>
+        entry.gossipId === gossip.id &&
+        entry.actionType === "INVESTIGATE_GOSSIP" &&
+        entry.outcome === "verified");
+      if (!sourceVerified && !clueVerified && !investigated && !historyTruncated) return false;
+    }
+    if (discovery.status === "disproven") {
+      const sourceDisproved = askedResponses.some((source) => source.outcome === "disproven");
+      const investigated = socialHistory.some((entry) =>
+        entry.gossipId === gossip.id &&
+        entry.actionType === "INVESTIGATE_GOSSIP" &&
+        entry.outcome === "disproven");
+      if (!sourceDisproved && !investigated && !historyTruncated) return false;
+    }
+    gossipById.set(discovery.gossipId, discovery);
+  }
+
+  for (const relationship of relationships) {
+    if (relationship.discoveredInfoIds.some((gossipId) => {
+      const gossip = knownGossip.get(gossipId);
+      return !gossip ||
+        !gossip.personalInformation ||
+        gossip.sourceResidentId !== relationship.residentId ||
+        !gossipById.has(gossipId);
+    })) return false;
+  }
+
+  let previousId = 0;
+  let previousTime = 0;
+  for (const entry of socialHistory) {
+    const gossip = entry?.gossipId === null ? null : knownGossip.get(entry?.gossipId);
+    const eventTime = entry?.day * 1440 + entry?.minutes;
+    const validAction = {
+      TALK: entry?.residentId !== null && entry?.gossipId === null,
+      DIALOGUE: entry?.residentId !== null && entry?.gossipId === null,
+      LISTEN_GOSSIP: entry?.residentId !== null && gossip?.sourceResidentId === entry?.residentId,
+      ASK_ABOUT: entry?.residentId !== null && gossip !== undefined,
+      INVESTIGATE_GOSSIP: entry?.residentId === null && gossip !== undefined,
+    }[entry?.actionType] === true;
+    const allowedOutcomes = {
+      TALK: ["conversation"],
+      DIALOGUE: ["dialogue"],
+      LISTEN_GOSSIP: ["heard", "verified"],
+      ASK_ABOUT: ["questioned", "verified", "disproven"],
+      INVESTIGATE_GOSSIP: ["verified", "disproven"],
+    }[entry?.actionType] ?? [];
+    if (
+      !entry ||
+      !Number.isSafeInteger(entry.id) || entry.id <= previousId ||
+      !validAction ||
+      (entry.residentId !== null && !knownResidents.has(entry.residentId)) ||
+      (entry.gossipId !== null && !gossip) ||
+      !Number.isInteger(entry.day) || entry.day < 1 ||
+      !Number.isInteger(entry.minutes) || entry.minutes < 0 || entry.minutes >= 1440 ||
+      eventTime > now || eventTime < previousTime ||
+      !Number.isInteger(entry.relationshipChange) ||
+      entry.relationshipChange < -100 || entry.relationshipChange > 100 ||
+      !Number.isInteger(entry.trustChange) ||
+      entry.trustChange < -100 || entry.trustChange > 100 ||
+      !allowedOutcomes.includes(entry.outcome)
+    ) return false;
+    previousId = entry.id;
+    previousTime = eventTime;
+  }
+
+  return true;
 }
 
 function validateSurvival(state) {
@@ -536,13 +688,12 @@ function validateEconomy(state, day, questCompleted, earnedWages) {
   return state.character.money === expectedMoney;
 }
 
-function residentsAtLocation(residentId, locationId) {
-  return residents.some((resident) =>
-    resident.id === residentId && resident.location_id === locationId);
-}
-
 function migrateLegacyState(state) {
   if (!state || typeof state !== "object" || Array.isArray(state)) return state;
+  const day = Number.isInteger(state.day) && state.day >= 1 ? state.day : 1;
+  const minutes = Number.isInteger(state.minutes) && state.minutes >= 0 && state.minutes < 1440
+    ? state.minutes
+    : 480;
   const stage = state.quest?.stage ?? 0;
   const locationId = state.character?.locationId;
   const inferredClueIds = [];
@@ -556,6 +707,9 @@ function migrateLegacyState(state) {
   const storeTransactions = Array.isArray(state.storeTransactions) ? state.storeTransactions : [];
   return {
     ...state,
+    day,
+    minutes,
+    weather: getWeatherAt(day, minutes).id,
     discoveries: {
       residentIds: Array.isArray(existingDiscoveries.residentIds)
         ? existingDiscoveries.residentIds
@@ -595,5 +749,12 @@ function migrateLegacyState(state) {
     currentEmployment: state.currentEmployment ?? null,
     employmentHistory: Array.isArray(state.employmentHistory) ? state.employmentHistory : [],
     workSessions: Array.isArray(state.workSessions) ? state.workSessions : [],
+    relationships: Array.isArray(state.relationships)
+      ? state.relationships
+      : createInitialRelationships(),
+    gossipDiscoveries: Array.isArray(state.gossipDiscoveries)
+      ? state.gossipDiscoveries
+      : [],
+    socialHistory: Array.isArray(state.socialHistory) ? state.socialHistory : [],
   };
 }
