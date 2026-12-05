@@ -176,6 +176,12 @@ export class WorldScene extends Phaser.Scene {
     } else if (location.type === "school") {
       g.fillStyle(0xd8e8d1, 1);
       g.fillRect(x - 5, y - height / 2 + 12, 4, 11);
+    } else if (location.type === "health-center") {
+      g.fillStyle(0xf4eee1, 1);
+      g.fillRect(x - 29, y - 18, 19, 17);
+      g.fillStyle(0x9a574a, 1);
+      g.fillRect(x - 22, y - 13, 5, 15);
+      g.fillRect(x - 27, y - 8, 15, 5);
     } else {
       g.fillStyle(0x6e5136, 1);
       g.fillRect(x - 15, y + 2, 30, 4);
@@ -204,7 +210,7 @@ export class WorldScene extends Phaser.Scene {
     const npc = this.add.container(place.x + dx, place.y + dy).setDepth(place.y + 35);
     npc.add([
       this.add.ellipse(0, 14, 25, 9, 0x354735, 0.28),
-      this.add.rectangle(0, 1, 18, 20, [0x6a8c6b, 0xc67c55, 0x6b7895, 0xa8865d, 0x8a6b93][resident.id - 1])
+      this.add.rectangle(0, 1, 18, 20, [0x6a8c6b, 0xc67c55, 0x6b7895, 0xa8865d, 0x8a6b93, 0x5e9489][resident.id - 1])
         .setStrokeStyle(1, 0x4d483b),
       this.add.circle(0, -14, 9, 0xf0c89d).setStrokeStyle(1, 0x634d3b),
       this.add.rectangle(0, -22, 16, 4, resident.id === 3 ? 0x6b5442 : 0x4e4336),

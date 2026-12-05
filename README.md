@@ -51,7 +51,110 @@ INSERT INTO player_actions (action_type, target_id)
 VALUES ('ACCEPT_QUEST', 1);
 ```
 
-Other supported action types are `DIALOGUE` and `INVESTIGATE`. Dialogue options are queryable after speaking to a resident and meeting that option's quest conditions:
+Other supported action types are `DIALOGUE`, `INVESTIGATE`, `BUY_ITEM`, and `SELL_ITEM`. Store purchases and sales accept one item per action, and require the player to be at location 2:
+
+```sql
+SELECT product_id, product_name, price, stock
+FROM shop_inventory;
+```
+
+```sql
+SELECT item_name, quantity
+FROM inventory;
+```
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('BUY_ITEM', 1);
+```
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('SELL_ITEM', 1);
+```
+
+Aling Maria's five products have fixed whole-peso prices. She buys back store products at 50% of their listed price, rounded down to the nearest peso. A successful sale returns stock to the store. Product prices, transaction histories, and the underlying inventory and money tables remain protected; the public `shop_inventory` and `inventory` tables are read-only projections. Failed or out-of-store transactions do not change game state. The store panel is informational, and SQL remains the only way to trade.
+
+## Employment and income
+
+Inspect the public job board with:
+
+```sql
+SELECT job_id, job_name, location_name, wage_per_session
+FROM available_jobs
+ORDER BY job_id;
+```
+
+Accept, work, or leave through validated SQL actions. Replace the target ID with the job ID shown in `available_jobs`; accepting and working require the assigned workplace:
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('ACCEPT_JOB', 1);
+```
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('WORK', 1);
+```
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('LEAVE_JOB', 1);
+```
+
+The four initial roles are Market Helper (Public Market, ₱120), Carinderia Assistant (Carinderia, ₱100), Farm Worker (Rice Farm, ₱150), and Tricycle Assistant (Transport Terminal, ₱100). One work action completes a 120-minute session, costs 20 energy, advances hunger with time, and pays the fixed wage once. Sessions must start and finish within the 6:00 AM–6:00 PM shift, require at least 20 energy, and are limited to four per day. Only one job may be active at a time; leaving preserves employment and work history. The `available_jobs` table is informational and read-only; wages, requirements, contracts, sessions, and payments are stored in protected tables.
+
+## Survival, food, and sleep
+
+Hunger rises by 6 points per in-game hour as time advances, up to 100. Severe hunger (90+) causes 5 health damage every two hours; severe exhaustion (energy 5 or below) causes 2 health damage every two hours. Both effects are deterministic and gradual. Investigation requires at least 10 energy and work requires the job's 20-energy minimum. Warnings appear in Character Status before conditions become critical.
+
+Food effects are public information; player inventory and consumption history remain protected. Buy food at the sari-sari store, then eat owned food through SQL. The original two-column, one-item action remains supported:
+
+```sql
+SELECT product_id, product_name, hunger_restore
+FROM food_items;
+```
+
+```sql
+INSERT INTO player_actions (action_type, target_id, quantity)
+VALUES ('EAT_ITEM', 4, 2);
+```
+
+Quantity is optional, must be a positive whole number, and is capped at 10 per action; inventory must contain the requested quantity. Bread restores 24 hunger per unit, Instant Noodles 30, Canned Sardines 40, and Rice (1 kg) 55. Eating takes five in-game minutes per unit and cannot lower hunger below zero.
+
+Sleep is allowed at configured rest locations only. Home (`location_id = 1`) remains the sole approved location and is free; the public `rest_locations` table describes the rule:
+
+```sql
+SELECT location_id, location_name, rest_type, cost_pesos
+FROM rest_locations;
+```
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('SLEEP', 1);
+```
+
+Sleep lasts eight in-game hours, restores energy, and increases hunger with time. It restores 5 health only when hunger is below 80 afterward. While ill, sleep restores energy to at most 80 if the illness remains active; illness that naturally resolves during sleep no longer limits recovery. Consumption and completed sleep sessions are recorded in protected histories and preserved in saves and archives.
+
+After four continuous in-game hours at energy 5 or below, the character develops a mild exhaustion fever lasting 12 in-game hours. It adds energy costs to activities and limits recovery while active; time, rest, or treatment can resolve it. The illness and its remaining duration are shown in Character Status and in the public `player_status` projection.
+
+The Barangay Health Center is location `10`, connected to the Barangay Hall and Transport Terminal. Nurse Liza (resident `6`) explains services. Inspect the read-only treatment board, then request care while physically at the center:
+
+```sql
+SELECT treatment_id, treatment_name, cost_pesos, description
+FROM available_treatments;
+```
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('MEDICAL_TREATMENT', 1);
+```
+
+The fixed treatment costs ₱55, restores up to 30 health and 35 energy, and clears an active illness. A healthy character cannot buy unnecessary treatment; insufficient money or a remote location leaves the state unchanged. Protected treatment history records successful care. Illness itself does not cause arbitrary health loss or death.
+
+When survival consequences reduce health to zero, the exact completed life is archived and the active save is cleared in one IndexedDB transaction. A fresh character starts with the normal initial money, inventory, illness-free status, and no treatment or employment history; previous archives remain read-only and intact. There is no random death or illness system.
+
+Dialogue options are queryable after speaking to a resident and meeting that option's quest conditions:
 
 ```sql
 SELECT id, prompt
@@ -66,11 +169,11 @@ SELECT id, name, location_id, description
 FROM clues;
 ```
 
-The initial world has five connected locations: Player's House (`1`), Sari-Sari Store (`2`), Barangay Hall (`3`), School (`4`), and Barangay Plaza (`5`). Five original residents have distinct occupations and personalities. The introductory quest, **The Missing Package**, requires accepting Aling Maria's request, using her dialogue clue, investigating the receipt, asking Jun about the route, and finding the package at school. Completion awards ₱100.
+The initial world has ten connected locations: Player's House (`1`), Sari-Sari Store (`2`), Barangay Hall (`3`), School (`4`), Barangay Plaza (`5`), Public Market (`6`), Carinderia (`7`), Rice Farm (`8`), Transport Terminal (`9`), and Barangay Health Center (`10`). Six residents have distinct occupations and personalities. The introductory quest, **The Missing Package**, requires accepting Aling Maria's request, using her dialogue clue, investigating the receipt, asking Jun about the route, and finding the package at school. Completion awards ₱100.
 
 ## Discovery and query limits
 
-The public query database is a trusted projection, not a copy of the protected game database. At a fresh start, it contains the world map, connections, quest summary, and a single safe `player_status` row (health, hunger, energy, money, location, day, time, and weather). Residents are exposed only at the current location. Dialogue choices require an active conversation and quest prerequisites; objectives are revealed progressively after quest acceptance; clues appear only after reaching their discovery point. `conversation_history` contains only conversations the player has already had.
+The public query database is a trusted projection, not a copy of the protected game database. At a fresh start, it contains the world map, connections, quest summary, a single safe `player_status` row (health, hunger, energy, money, location, day, time, weather, and current illness), the store catalog and stock, the player's item quantities, read-only `available_jobs` and `available_treatments` boards, and the configured `rest_locations`. Residents are exposed only at the current location. Dialogue choices require an active conversation and quest prerequisites; objectives are revealed progressively after quest acceptance; clues appear only after reaching their discovery point; `conversation_history` contains only conversations the player has already had.
 
 Player SQL is read-only and limited to one statement, 2,048 characters, 128 AST nodes / 12 levels of nesting, 20 result columns, 200 rows, and 64 KiB of returned data. Recursive CTEs and unapproved SQL functions are rejected. The only state-changing statement is the validated `player_actions` form. SQL parsing, validation, and SQLite execution run in a Web Worker; a 1.5-second execution deadline terminates the worker, and the next query recreates it from the last acknowledged game state. Worker initialization has a separate 15-second deadline. These limits protect normal gameplay execution, not a hostile owner of the browser.
 
@@ -78,13 +181,13 @@ Player SQL is read-only and limited to one statement, 2,048 characters, 128 AST 
 
 The SQL parser accepts one statement at a time. `SELECT` queries execute against a separate SQLite database with `query_only` enabled. Both databases are owned by the SQL worker; protected player state, discoveries, conversations, quest completion, inventory, and action history cannot be queried or modified through the SQL terminal. After a validated action is committed in the worker, its response updates React and Phaser. If the worker is terminated before acknowledging an action, that worker's in-memory database is discarded and the saved game is unchanged.
 
-State changes must use the exact `INSERT INTO player_actions (action_type, target_id) VALUES ('ACTION', id)` shape. The action processor checks target types, connectivity, resident location, dialogue context, quest order, and character status before applying changes in a protected SQLite transaction. Quest progress is monotonic, and duplicate clues cannot replay rewards. Invalid actions do not update the game state or consume time.
+State changes use `INSERT INTO player_actions (action_type, target_id) VALUES ('ACTION', id)`; `EAT_ITEM` also accepts an optional `quantity` column. The action processor checks target types, connectivity, resident location, dialogue context, quest order, store and health-center locations, product stock, available money, owned food, medical eligibility, job location, work hours, energy, and daily session limits before applying changes in a protected SQLite transaction. Wage payments are keyed to completed work sessions; quest progress is monotonic, and duplicate clues cannot replay rewards. Invalid actions do not update the game state or consume time.
 
-This is a client-only single-player prototype, not a tamper-proof service: a user with browser developer tools can inspect or alter local JavaScript and IndexedDB data. The SQL terminal boundary protects ordinary in-game queries, not a hostile owner of the browser.
+This is a client-only single-player prototype, not a tamper-proof service: a user with browser developer tools can inspect or alter local JavaScript and IndexedDB data. The SQL terminal boundary protects ordinary in-game queries, not a hostile owner of the browser. The underlying protected inventory, fixed product data, store stock, transaction history, and player money cannot be read or changed through player SQL; `inventory` is a read-only projection of item names and quantities.
 
 ## Save data
 
-The active life is automatically saved in IndexedDB after successful state changes. Save records carry a format version; valid legacy records are migrated, while damaged or newer unsupported records are preserved and not overwritten. Continue Game is automatic on reload. **Save** writes immediately; **New Life** archives the current life and starts over. Archives use a separate API/store module and carry an archive format version; legacy archives remain readable. The history panel inspects archived status and completed objectives without loading that state into the active character. Deletion requires confirmation. Restoring an archived life and selectable save slots are not implemented.
+The active life is automatically saved in IndexedDB after successful state changes. Save format version 6 records survival timers, illness and duration, food consumption quantities, sleep and treatment histories, store stock and transactions, employment history, work sessions, wages, money, and inventory; valid version 1–5 saves are migrated without losing existing progress. Save records carry a format version; damaged or newer unsupported records are preserved and not overwritten. Continue Game is automatic on reload. **Save** writes immediately; **New Life** archives the current life and starts over. Archives use format version 2; legacy archives remain readable, and new archives retain illness and treatment history in their saved state. Death archives include the final character record and cause. The history panel inspects archived status and completed objectives without loading that state into the active character. Deletion requires confirmation. Restoring an archived life and selectable save slots are not implemented.
 
 ## Phase 1.6 performance results
 
@@ -110,6 +213,10 @@ The parser and Phaser chunks remain above Vite's 500 kB warning threshold. The S
 - `src/database/sqlWorker.js` — worker-owned databases and SQL request handling.
 - `src/database/queryEngine.js` — parsed SQL policy and query execution.
 - `src/database/gameState.js` — initial state without database dependencies.
+- `src/database/shopData.js` — fixed store catalog, prices, and initial stock.
+- `src/database/jobData.js` — fixed job catalog, wages, and work-session rules.
+- `src/database/foodData.js` — food nutrition values.
+- `src/database/survivalSystem.js` — centralized hunger, exhaustion, recovery, and condition rules.
 - `src/database/storyData.js` — quest objectives, dialogue choices, and story text.
 - `src/database/actionProcessor.js` — validated game actions and protected state updates.
 - `src/game/WorldScene.js` — isometric Phaser world and hover identity.

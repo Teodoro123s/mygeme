@@ -78,6 +78,23 @@ button { font: inherit; cursor: pointer; }
 .inventory-row { display: flex; align-items: center; gap: 11px; min-height: 34px; border-top: 1px solid #e8e7dc; padding: 0 14px; color: #818a7c; font: 9px "DM Mono", monospace; }
 .inventory-row > span { display: flex; align-items: center; gap: 5px; color: #73816e; }
 .inventory-row b { color: #667753; font-weight: 500; }.inventory-row i { color: #a0a294; }
+.survival-condition { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid #e8e7dc; padding: 8px 14px 5px; font: 8px "DM Mono", monospace; }
+.survival-condition span { color: #929687; }
+.survival-condition.stable strong { color: #6f8768; }
+.survival-condition.warning strong { color: #a17b32; }
+.survival-condition.critical strong { color: #a64b3f; }
+.illness-indicator { display: grid; grid-template-columns: 1fr auto; gap: 5px 8px; border-top: 1px solid #e8e7dc; padding: 7px 14px; font: 8px "DM Mono", monospace; }
+.illness-indicator > span { color: #929687; }
+.illness-indicator.healthy strong { color: #6f8768; }
+.illness-indicator.ill strong { color: #a64b3f; }
+.illness-indicator small { grid-column: 2; color: #929687; text-align: right; }
+.survival-warnings { margin: 0; border-top: 1px solid #e8e7dc; padding: 6px 14px 7px 28px; font-size: 9px; line-height: 1.5; }
+.survival-warnings.warning { color: #8d733f; background: #f8f2e5; }
+.survival-warnings.critical { color: #964c43; background: #f7eae6; }
+.survival-examples { border-top: 1px solid #e8e7dc; padding: 8px 14px 10px; color: #75816f; font-size: 9px; }
+.survival-examples summary { cursor: pointer; }
+.survival-examples p { margin: 7px 0; color: #82887c; line-height: 1.5; }
+.survival-examples pre { overflow-x: auto; margin: 6px 0 0; padding: 8px; color: #dce5d8; background: #26382f; font: 8px/1.5 "DM Mono", monospace; }
 .right-rail { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .quest-panel, .terminal-panel { border: 1px solid #d9d8cc; background: #faf9f2; box-shadow: 0 2px 8px #3445320a; }
 .quest-panel { padding: 13px 15px 11px; }
@@ -96,6 +113,61 @@ button { font: inherit; cursor: pointer; }
 .objective-list li { display: flex; align-items: center; gap: 7px; color: #878b7f; font-size: 9px; line-height: 1.3; }
 .objective-list li > span { width: 18px; height: 18px; flex: 0 0 auto; display: grid; place-items: center; border: 1px solid #dcdcd1; border-radius: 50%; color: #9a9c90; font: 8px "DM Mono", monospace; }
 .objective-list li.complete { color: #69805f; }.objective-list li.complete > span { border-color: #b7c9a9; color: #68845e; background: #edf2e6; }
+.store-panel { border: 1px solid #d9d8cc; padding: 13px 15px 11px; background: #faf9f2; }
+.store-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.store-heading h3 { margin: 0; color: #3b503d; font-size: 14px; font-weight: 600; }
+.store-heading > strong { color: #806b3e; font: 600 12px "DM Mono", monospace; }
+.store-intro { margin: 8px 0; color: #82887c; font-size: 9px; line-height: 1.4; }
+.store-table-wrap { overflow-x: auto; }
+.store-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 9px; }
+.store-table th { border-bottom: 1px solid #e6e6db; padding: 6px 5px; color: #74816f; background: #f4f4eb; font: 8px "DM Mono", monospace; white-space: nowrap; }
+.store-table td { border-bottom: 1px solid #f0efe8; padding: 6px 5px; color: #556153; white-space: nowrap; }
+.store-feedback { margin: 8px 0; color: #536e4c; font-size: 9px; line-height: 1.4; }
+.store-feedback.error { color: #a74f43; }
+.store-examples { border-top: 1px solid #e8e7dc; padding-top: 7px; color: #75816f; font-size: 9px; }
+.store-examples summary { cursor: pointer; }
+.store-examples-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.store-examples-grid small { color: #8c9386; font: 8px "DM Mono", monospace; }
+.store-examples-grid pre { overflow-x: auto; margin: 4px 0 0; padding: 8px; color: #dce5d8; background: #26382f; font: 8px/1.5 "DM Mono", monospace; }
+.health-center-panel { border: 1px solid #d9d8cc; padding: 13px 15px 11px; background: #faf9f2; }
+.health-center-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.health-center-heading h3 { margin: 0; color: #3b503d; font-size: 14px; font-weight: 600; }
+.health-center-heading > strong { color: #806b3e; font: 600 12px "DM Mono", monospace; }
+.health-center-status { margin: 8px 0; color: #82887c; font-size: 9px; line-height: 1.4; }
+.health-center-table-wrap { overflow-x: auto; }
+.health-center-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 9px; }
+.health-center-table th { border-bottom: 1px solid #e6e6db; padding: 6px 5px; color: #74816f; background: #f4f4eb; font: 8px "DM Mono", monospace; white-space: nowrap; }
+.health-center-table td { border-bottom: 1px solid #f0efe8; padding: 6px 5px; color: #556153; }
+.health-center-feedback { margin: 8px 0; color: #536e4c; font-size: 9px; line-height: 1.4; }
+.health-center-feedback.error { color: #a74f43; }
+.health-center-examples, .treatment-history { border-top: 1px solid #e8e7dc; padding-top: 7px; color: #75816f; font-size: 9px; }
+.health-center-examples summary, .treatment-history summary { cursor: pointer; }
+.health-center-examples pre { overflow-x: auto; margin: 6px 0 0; padding: 8px; color: #dce5d8; background: #26382f; font: 8px/1.5 "DM Mono", monospace; }
+.treatment-history { margin-top: 8px; }
+.treatment-history ul { margin: 7px 0; padding-left: 16px; color: #687365; font-size: 8px; line-height: 1.6; }
+.treatment-history p { color: #82887c; font-size: 9px; }
+.employment-panel { border: 1px solid #d9d8cc; padding: 13px 15px 11px; background: #faf9f2; }
+.employment-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.employment-heading h3 { margin: 0; color: #3b503d; font-size: 14px; font-weight: 600; }
+.employment-status { padding: 4px 7px; border: 1px solid #dcded0; color: #829075; background: #f1f3e9; font: 8px "DM Mono", monospace; }
+.employment-status.active { color: #67835c; border-color: #d2e0cd; background: #eaf1e4; }
+.employment-stats { display: grid; grid-template-columns: 1.2fr .65fr .9fr; gap: 8px; margin-top: 10px; }
+.employment-stats > div { min-width: 0; padding: 7px; background: #f3f2e9; }
+.employment-stats small { display: block; overflow: hidden; color: #929687; font: 7px "DM Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.employment-stats strong { display: block; overflow: hidden; margin-top: 4px; color: #475b49; font: 600 10px "DM Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.current-job-location { margin: 6px 0 0; color: #687365; font-size: 9px; }
+.employment-rules { margin: 8px 0; color: #82887c; font-size: 9px; line-height: 1.5; }
+.jobs-table-wrap, .work-history-table-wrap { overflow-x: auto; }
+.jobs-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 8px; }
+.jobs-table th { border-bottom: 1px solid #e6e6db; padding: 6px 4px; color: #74816f; background: #f4f4eb; font: 7px "DM Mono", monospace; white-space: nowrap; }
+.jobs-table td { border-bottom: 1px solid #f0efe8; padding: 6px 4px; color: #556153; white-space: nowrap; }
+.employment-history, .employment-examples { margin-top: 8px; border-top: 1px solid #e8e7dc; padding-top: 7px; color: #75816f; font-size: 9px; }
+.employment-history summary, .employment-examples summary { cursor: pointer; }
+.employment-contracts { margin: 7px 0; padding-left: 16px; color: #687365; font-size: 8px; line-height: 1.6; }
+.work-history-table-wrap > small { display: block; margin-top: 5px; color: #929687; font-size: 8px; }
+.employment-examples-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.employment-examples-grid small { color: #8c9386; font: 8px "DM Mono", monospace; }
+.employment-examples-grid pre { overflow-x: auto; margin: 4px 0 0; padding: 8px; color: #dce5d8; background: #26382f; font: 8px/1.5 "DM Mono", monospace; }
 .terminal-panel { padding: 13px 14px 0; }
 .terminal-title { display: flex; align-items: center; gap: 9px; }
 .terminal-icon { width: 31px; height: 31px; display: grid; place-items: center; color: #c5d5b9; background: #3e5947; }
@@ -189,4 +261,6 @@ button { font: inherit; cursor: pointer; }
   .status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 13px; }
   .money-status { border-left: 0; padding-left: 0; }
   .world-caption { font-size: 8px; }
+  .store-examples-grid { grid-template-columns: 1fr; }
+  .employment-examples-grid { grid-template-columns: 1fr; }
 }

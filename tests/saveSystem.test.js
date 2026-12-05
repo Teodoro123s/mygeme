@@ -1,7 +1,13 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createInitialGameState, resolveAction } from "../src/database/actionProcessor.js";
-import { archiveAndStartNewGame, deleteArchivedLife, getArchivedLife, listArchivedLives } from "../src/systems/archiveSystem.js";
+import {
+  archiveAndStartNewGame,
+  archiveDeadLife,
+  deleteArchivedLife,
+  getArchivedLife,
+  listArchivedLives,
+} from "../src/systems/archiveSystem.js";
 import { ARCHIVE_FORMAT_VERSION } from "../src/systems/archiveSystem.js";
 import { loadGame, saveGame, validateSave } from "../src/systems/saveSystem.js";
 
@@ -85,6 +91,13 @@ describe("IndexedDB save system", () => {
     expect(validateSave({ ...state, character: { ...state.character, health: 101 } })).toBe(false);
   });
 
+  it("rejects malformed survival history without throwing", () => {
+    const state = createInitialGameState();
+    const malformedState = { ...state, foodConsumptions: undefined };
+    expect(() => validateSave(malformedState)).not.toThrow();
+    expect(validateSave(malformedState)).toBe(false);
+  });
+
   it("round-trips discoveries, dialogue history, and active quest progress", async () => {
     let state = createInitialGameState();
     state = resolveAction("TRAVEL", 2, state).state;
@@ -96,6 +109,151 @@ describe("IndexedDB save system", () => {
     expect(state.conversationHistory).toHaveLength(2);
     await saveGame(state);
     expect(await loadGame()).toEqual(state);
+  });
+
+  it("persists purchase and sale balances, inventory, and store stock", async () => {
+    let state = createInitialGameState();
+    state = resolveAction("TRAVEL", 2, state).state;
+    state = resolveAction("BUY_ITEM", 1, state).state;
+    state = resolveAction("SELL_ITEM", 1, state).state;
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+  });
+
+  it("persists employment and work history while keeping a new life isolated", async () => {
+    let state = resolveAction("TRAVEL", 6, createInitialGameState()).state;
+    state = resolveAction("ACCEPT_JOB", 1, state).state;
+    state = resolveAction("WORK", 1, state).state;
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+    await archiveAndStartNewGame(createInitialGameState());
+
+    const [archive] = await listArchivedLives();
+    expect(await getArchivedLife(archive.id)).toMatchObject({
+      state: {
+        character: { money: 620, locationId: 6 },
+        currentEmployment: { employmentId: 1, jobId: 1 },
+        employmentHistory: [{ id: 1, jobId: 1, endDay: null }],
+        workSessions: [{ id: 1, jobId: 1, wagePesos: 120 }],
+      },
+    });
+    expect(await loadGame()).toBeNull();
+    const freshLife = createInitialGameState();
+    expect(freshLife.currentEmployment).toBeNull();
+    expect(freshLife.employmentHistory).toEqual([]);
+    expect(freshLife.workSessions).toEqual([]);
+    expect(freshLife.character.money).toBe(500);
+  });
+
+  it("persists food consumption and overnight sleep history", async () => {
+    let state = resolveAction("TRAVEL", 2, createInitialGameState()).state;
+    state = resolveAction("BUY_ITEM", 4, state).state;
+    state = resolveAction("EAT_ITEM", 4, state).state;
+    state = resolveAction("TRAVEL", 1, state).state;
+    state.minutes = 1300;
+    state = resolveAction("SLEEP", 1, state).state;
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+    expect(state.foodConsumptions).toMatchObject([{ productId: 4, hungerRestored: 2 }]);
+    expect(state.sleepSessions).toMatchObject([{ durationMinutes: 480, endDay: 2, endMinutes: 340 }]);
+  });
+
+  it("round-trips multiple units consumed in one recorded food action", async () => {
+    let state = resolveAction("TRAVEL", 2, createInitialGameState()).state;
+    state = resolveAction("BUY_ITEM", 4, state).state;
+    state = resolveAction("BUY_ITEM", 4, state).state;
+    state.character.hunger = 60;
+    state = resolveAction("EAT_ITEM", 4, state, 2).state;
+
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+    expect(state.foodConsumptions).toMatchObject([{ quantity: 2, hungerRestored: 48 }]);
+    expect(state.inventory).toEqual([]);
+  });
+
+  it("persists illness and treatment records and keeps a fresh life isolated", async () => {
+    let state = resolveAction("TRAVEL", 2, createInitialGameState()).state;
+    state = resolveAction("BUY_ITEM", 4, state).state;
+    state = resolveAction("TRAVEL", 3, state).state;
+    state = resolveAction("TRAVEL", 10, state).state;
+    state.character.health = 70;
+    state.character.energy = 40;
+    state.illness = {
+      type: "exhaustion_fever",
+      severity: "mild",
+      startedDay: 1,
+      startedMinutes: 500,
+      durationMinutes: 720,
+      remainingMinutes: 680,
+    };
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+
+    state = resolveAction("MEDICAL_TREATMENT", 1, state).state;
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+    await archiveAndStartNewGame(createInitialGameState());
+
+    const [archive] = await listArchivedLives();
+    expect(await getArchivedLife(archive.id)).toMatchObject({
+      state: {
+        character: { health: 100, energy: 75, money: 433 },
+        illness: null,
+        treatmentHistory: [{ treatmentId: 1, costPesos: 55, illnessTypeBefore: "exhaustion_fever" }],
+        inventory: [{ item_name: "Bread", quantity: 1, product_id: 4 }],
+      },
+    });
+    const freshLife = createInitialGameState();
+    expect(freshLife).toMatchObject({
+      character: { health: 100, energy: 100, money: 500 },
+      illness: null,
+      treatmentHistory: [],
+      inventory: [],
+    });
+    await saveGame(freshLife);
+    expect(await loadGame()).toEqual(freshLife);
+  });
+
+  it("archives death while ill without transferring illness into the next life", async () => {
+    const ill = createInitialGameState();
+    ill.character.health = 5;
+    ill.character.hunger = 90;
+    ill.survival.severeHungerMinutes = 119;
+    ill.illness = {
+      type: "exhaustion_fever",
+      severity: "mild",
+      startedDay: 1,
+      startedMinutes: 480,
+      durationMinutes: 720,
+      remainingMinutes: 720,
+    };
+    const dead = resolveAction("TRAVEL", 2, ill).state;
+    expect(dead.character.health).toBe(0);
+    expect(validateSave(dead)).toBe(true);
+    await saveGame(ill);
+    await archiveDeadLife(dead);
+
+    const [archive] = await listArchivedLives();
+    expect(await getArchivedLife(archive.id)).toMatchObject({
+      outcome: "death",
+      state: {
+        character: { health: 0 },
+        illness: { type: "exhaustion_fever", severity: "mild" },
+      },
+    });
+    expect(createInitialGameState()).toMatchObject({
+      illness: null,
+      treatmentHistory: [],
+      inventory: [],
+      character: { money: 500 },
+    });
+    expect(await loadGame()).toBeNull();
   });
 
   it("rejects quest saves whose stage and objective flags disagree", () => {
@@ -135,6 +293,50 @@ describe("IndexedDB save system", () => {
     expect(await getArchivedLife(history[0].id)).toEqual(history[0]);
   });
 
+  it("archives the exact deceased record and preserves earlier lives", async () => {
+    let previousLife = createInitialGameState();
+    previousLife.day = 3;
+    await saveGame(previousLife);
+    await archiveAndStartNewGame(createInitialGameState());
+
+    let state = resolveAction("TRAVEL", 6, createInitialGameState()).state;
+    state = resolveAction("ACCEPT_JOB", 1, state).state;
+    state = resolveAction("WORK", 1, state).state;
+    state = resolveAction("TRAVEL", 5, state).state;
+    state = resolveAction("TRAVEL", 2, state).state;
+    state = resolveAction("BUY_ITEM", 1, state).state;
+    state.character.health = 5;
+    state.character.hunger = 90;
+    state.survival.severeHungerMinutes = 119;
+    const deceased = resolveAction("TRAVEL", 1, state).state;
+    expect(deceased.character.health).toBe(0);
+    expect(validateSave(deceased)).toBe(true);
+
+    await saveGame(state);
+    await archiveDeadLife(deceased);
+    expect(await loadGame()).toBeNull();
+    const archives = await listArchivedLives();
+    expect(archives).toHaveLength(2);
+    const deathRecord = archives.find((record) => record.outcome === "death");
+    expect(deathRecord).toMatchObject({
+      archiveVersion: ARCHIVE_FORMAT_VERSION,
+      deathCause: "severe hunger",
+      state: {
+        character: { health: 0, money: 605 },
+        currentEmployment: { jobId: 1 },
+        workSessions: [{ jobId: 1, wagePesos: 120 }],
+        inventory: [{ item_name: "Bottled Water", quantity: 1, product_id: 1 }],
+        storeTransactions: [{ actionType: "BUY_ITEM", productId: 1 }],
+      },
+    });
+    expect(archives.find((record) => record.id !== deathRecord.id).state.day).toBe(3);
+
+    await saveGame(createInitialGameState());
+    await expect(archiveDeadLife(state)).rejects.toThrow("health reached zero");
+    expect(await loadGame()).toEqual(createInitialGameState());
+    expect(await listArchivedLives()).toHaveLength(2);
+  });
+
   it("keeps archived completed progress isolated from the active save and requires deletion confirmation", async () => {
     const archivedState = createInitialGameState();
     archivedState.quest.status = "completed";
@@ -168,6 +370,28 @@ describe("IndexedDB save system", () => {
     expect(await loadGame()).toEqual(freshActiveState);
   });
 
+  it("keeps archived store transactions separate from a fresh active life", async () => {
+    let archivedState = resolveAction("TRAVEL", 2, createInitialGameState()).state;
+    archivedState = resolveAction("BUY_ITEM", 1, archivedState).state;
+    await saveGame(archivedState);
+    await archiveAndStartNewGame(createInitialGameState());
+
+    const [archive] = await listArchivedLives();
+    expect(await loadGame()).toBeNull();
+    expect(await getArchivedLife(archive.id)).toMatchObject({
+      state: {
+        character: { money: 485, locationId: 2 },
+        inventory: [{ item_name: "Bottled Water", quantity: 1, product_id: 1 }],
+        storeInventory: expect.arrayContaining([{ productId: 1, stock: 29 }]),
+        storeTransactions: [{ actionType: "BUY_ITEM", productId: 1 }],
+      },
+    });
+    const freshState = createInitialGameState();
+    expect(freshState.character.money).toBe(500);
+    expect(freshState.inventory).toEqual([]);
+    expect(freshState.storeInventory[0]).toEqual({ productId: 1, stock: 30 });
+  });
+
   it("reads legacy archives without rewriting their stored records", async () => {
     const legacy = {
       id: "life-legacy",
@@ -190,7 +414,83 @@ describe("IndexedDB save system", () => {
       discoveries: { residentIds: [], clueIds: [] },
       conversationHistory: [],
     });
-    expect((await readRawSave()).version).toBe(2);
+    expect((await readRawSave()).version).toBe(6);
+  });
+
+  it("migrates version 2 saves with the initial store state and preserves their progress", async () => {
+    const legacy = createInitialGameState();
+    legacy.character.money = 600;
+    legacy.quest.status = "completed";
+    legacy.quest.stage = 5;
+    legacy.quest.objectives = legacy.quest.objectives.map((objective) => ({ ...objective, complete: true }));
+    legacy.inventory = [{ item_name: "Delivered Package", quantity: 1 }];
+    legacy.discoveries.clueIds = [1, 2];
+    delete legacy.storeInventory;
+    delete legacy.storeTransactions;
+    await writeRawSave({ id: "active", version: 2, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored).toMatchObject({
+      character: { money: 600 },
+      inventory: [{ item_name: "Delivered Package", quantity: 1 }],
+      storeInventory: expect.arrayContaining([{ productId: 1, stock: 30 }]),
+      storeTransactions: [],
+    });
+    expect((await readRawSave()).version).toBe(6);
+  });
+
+  it("migrates version 3 saves that have no employment or survival data", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.currentEmployment;
+    delete legacy.employmentHistory;
+    delete legacy.workSessions;
+    delete legacy.survival;
+    delete legacy.foodConsumptions;
+    delete legacy.sleepSessions;
+    await writeRawSave({ id: "active", version: 3, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored).toMatchObject({
+      currentEmployment: null,
+      employmentHistory: [],
+      workSessions: [],
+      survival: { hungerRemainderMinutes: 0, deathCause: null },
+      foodConsumptions: [],
+      sleepSessions: [],
+    });
+    expect((await readRawSave()).version).toBe(6);
+  });
+
+  it("migrates version 4 saves without survival tracking fields", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.survival;
+    delete legacy.foodConsumptions;
+    delete legacy.sleepSessions;
+    await writeRawSave({ id: "active", version: 4, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored).toMatchObject({
+      survival: { hungerRemainderMinutes: 0, severeHungerMinutes: 0, deathCause: null },
+      foodConsumptions: [],
+      sleepSessions: [],
+    });
+    expect((await readRawSave()).version).toBe(6);
+  });
+
+  it("migrates version 5 saves with no illness or treatment records", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.illness;
+    delete legacy.treatmentHistory;
+    delete legacy.survival.illnessRiskMinutes;
+    await writeRawSave({ id: "active", version: 5, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored).toMatchObject({
+      illness: null,
+      treatmentHistory: [],
+      survival: { illnessRiskMinutes: 0 },
+    });
+    expect((await readRawSave()).version).toBe(6);
   });
 
   it("preserves discovery and conversation fields already present in a legacy record", async () => {
@@ -220,5 +520,20 @@ describe("IndexedDB save system", () => {
       character: { ...state.character, money: 900 },
     })).rejects.toThrow("failed validation");
     expect(await loadGame()).toEqual(state);
+  });
+
+  it("rejects store save changes inconsistent with transaction history", () => {
+    let state = resolveAction("TRAVEL", 2, createInitialGameState()).state;
+    state = resolveAction("BUY_ITEM", 1, state).state;
+    expect(validateSave(state)).toBe(true);
+    expect(validateSave({
+      ...state,
+      storeInventory: state.storeInventory.map((entry) =>
+        entry.productId === 1 ? { ...entry, stock: 30 } : entry),
+    })).toBe(false);
+    expect(validateSave({
+      ...state,
+      character: { ...state.character, money: 900 },
+    })).toBe(false);
   });
 });

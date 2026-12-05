@@ -57,7 +57,10 @@ CREATE TABLE player_status (
   location_id INTEGER NOT NULL,
   day INTEGER NOT NULL,
   minutes INTEGER NOT NULL,
-  weather TEXT NOT NULL
+  weather TEXT NOT NULL,
+  illness_type TEXT,
+  illness_severity TEXT,
+  illness_minutes_remaining INTEGER NOT NULL
 );
 
 CREATE TABLE conversation_history (
@@ -67,5 +70,52 @@ CREATE TABLE conversation_history (
   message TEXT NOT NULL,
   day INTEGER NOT NULL,
   minutes INTEGER NOT NULL
+);
+
+CREATE TABLE shop_inventory (
+  product_id INTEGER PRIMARY KEY,
+  product_name TEXT NOT NULL,
+  price INTEGER NOT NULL,
+  sell_price INTEGER NOT NULL,
+  stock INTEGER NOT NULL
+);
+
+CREATE TABLE inventory (
+  item_name TEXT PRIMARY KEY,
+  quantity INTEGER NOT NULL CHECK (quantity > 0)
+);
+
+CREATE TABLE available_jobs (
+  job_id INTEGER PRIMARY KEY,
+  job_name TEXT NOT NULL,
+  location_id INTEGER NOT NULL,
+  location_name TEXT NOT NULL,
+  wage_per_session INTEGER NOT NULL,
+  minimum_energy INTEGER NOT NULL,
+  max_sessions_per_day INTEGER NOT NULL,
+  shift_start_minute INTEGER NOT NULL,
+  shift_end_minute INTEGER NOT NULL
+);
+
+CREATE TABLE food_items (
+  product_id INTEGER PRIMARY KEY,
+  product_name TEXT NOT NULL,
+  hunger_restore INTEGER NOT NULL CHECK (hunger_restore > 0)
+);
+
+CREATE TABLE available_treatments (
+  treatment_id INTEGER PRIMARY KEY,
+  treatment_name TEXT NOT NULL,
+  location_id INTEGER NOT NULL,
+  location_name TEXT NOT NULL,
+  cost_pesos INTEGER NOT NULL,
+  description TEXT NOT NULL
+);
+
+CREATE TABLE rest_locations (
+  location_id INTEGER PRIMARY KEY,
+  location_name TEXT NOT NULL,
+  rest_type TEXT NOT NULL,
+  cost_pesos INTEGER NOT NULL CHECK (cost_pesos >= 0)
 );
 

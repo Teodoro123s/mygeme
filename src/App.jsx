@@ -16,6 +16,15 @@ import {
 } from "lucide-react";
 import { locations, residents } from "./database/worldData.js";
 import { createInitialGameState } from "./database/gameState.js";
+import { shopProducts } from "./database/shopData.js";
+import { medicalTreatments } from "./database/medicalData.js";
+import { getSurvivalStatus } from "./database/survivalSystem.js";
+import {
+  jobs,
+  MAX_WORK_SESSIONS_PER_DAY,
+  WORK_ENERGY_COST,
+  WORK_SESSION_MINUTES,
+} from "./database/jobData.js";
 import { useGameStore } from "./stores/gameStore.js";
 import {
   runPlayerSqlInWorker,
@@ -28,6 +37,7 @@ import {
 } from "./systems/saveSystem.js";
 import {
   archiveAndStartNewGame,
+  archiveDeadLife,
   deleteArchivedLife,
   getArchivedLife,
   listArchivedLives,
@@ -75,6 +85,7 @@ export default function App() {
   const [worldError, setWorldError] = useState("");
   const currentLocation = locations.find((location) => location.id === gameState.character.locationId);
   const localResidents = residents.filter((person) => person.location_id === gameState.character.locationId);
+  const survivalStatus = getSurvivalStatus(gameState.character, gameState.illness);
 
   locationIdRef.current = gameState.character.locationId;
 
@@ -94,7 +105,7 @@ export default function App() {
   }, [SqlEditor]);
 
   const executeQuery = useCallback(async () => {
-    if (!databaseReady || operationRef.current) return;
+    if (!databaseReady || operationRef.current || gameState.character.health <= 0) return;
     operationRef.current = true;
     setBusy(true);
     setError("");
@@ -103,12 +114,42 @@ export default function App() {
     try {
       const response = await runPlayerSqlInWorker(query, gameState);
       if (response?.kind === "action") {
-        setGameState(response.state);
-        setResult({
-          type: "action",
-          message: response.message,
-          affectedRows: response.affectedRows,
-        });
+        if (response.state.character.health === 0) {
+          try {
+            await archiveDeadLife(response.state);
+            terminateSqlWorker();
+            setGameState(createInitialGameState());
+            setCanAutoSave(true);
+            setSaveWritable(true);
+            setSaveState("Previous life archived. A new life is ready.");
+            setSaveError("");
+            setResult({
+              type: "action",
+              message: `${response.message} The life was archived and a new character has started.`,
+              actionType: response.actionType,
+              affectedRows: response.affectedRows,
+            });
+            try {
+              setArchivedLives(await listArchivedLives());
+            } catch (caught) {
+              setSaveError(caught instanceof Error ? caught.message : "Could not refresh life history.");
+            }
+          } catch (caught) {
+            terminateSqlWorker();
+            setSaveState("Death archive failed.");
+            setError(caught instanceof Error
+              ? `The life ended, but could not be archived. The action was not applied: ${caught.message}`
+              : "The life ended, but could not be archived. The action was not applied.");
+          }
+        } else {
+          setGameState(response.state);
+          setResult({
+            type: "action",
+            message: response.message,
+            actionType: response.actionType,
+            affectedRows: response.affectedRows,
+          });
+        }
       } else {
         setResult({ type: "query", tables: response?.result ?? [] });
       }
@@ -156,10 +197,31 @@ export default function App() {
           setSaveReady(true);
           return;
         }
-        const nextState = saved ?? createInitialGameState();
+        let nextState = saved ?? createInitialGameState();
+        let recoveredDeath = false;
+        if (saved?.character.health === 0) {
+          try {
+            await archiveDeadLife(saved);
+            nextState = createInitialGameState();
+            recoveredDeath = true;
+          } catch (caught) {
+            setGameState(saved);
+            setDatabaseReady(true);
+            setSaveState("Death archive pending.");
+            setSaveError(caught instanceof Error
+              ? `A deceased life could not be archived. Reload to retry: ${caught.message}`
+              : "A deceased life could not be archived. Reload to retry.");
+            setCanAutoSave(false);
+            setSaveWritable(false);
+            setSaveReady(true);
+            return;
+          }
+        }
         setGameState(nextState);
         setDatabaseReady(true);
-        setSaveState(saved ? "Life restored from this browser." : "A new life is ready.");
+        setSaveState(recoveredDeath
+          ? "Previous life archived. A new life is ready."
+          : saved ? "Life restored from this browser." : "A new life is ready.");
         setCanAutoSave(true);
         setSaveWritable(true);
         setSaveReady(true);
@@ -291,11 +353,11 @@ export default function App() {
           <span className="weather-chip"><Sun size={15} /> {gameState.weather}</span>
         </div>
         <div className="header-actions">
-          <button className="save-button" onClick={saveNow} disabled={!saveWritable || busy} title="Save now"><Save size={15} /> Save</button>
+          <button className="save-button" onClick={saveNow} disabled={!saveWritable || busy || gameState.character.health <= 0} title="Save now"><Save size={15} /> Save</button>
           <button className="history-button" onClick={() => setShowHistory((visible) => !visible)} title="Life history">
             <History size={15} /><span>{archivedLives.length}</span>
           </button>
-          <button className="new-life-button" onClick={startNewLife} disabled={!databaseReady || busy}>New Life</button>
+          <button className="new-life-button" onClick={startNewLife} disabled={!databaseReady || busy || gameState.character.health <= 0}>New Life</button>
         </div>
       </header>
 
@@ -322,6 +384,19 @@ export default function App() {
               </div>
               <p>Day {selectedArchive.state?.day ?? "?"} · {locations.find((location) => location.id === selectedArchive.state?.character?.locationId)?.name ?? "Unknown location"}</p>
               <p>Money: ₱{selectedArchive.state?.character?.money ?? "?"} · Quest: {selectedArchive.state?.quest?.status ?? "unknown"}</p>
+              {selectedArchive.outcome === "death" && (
+                <p>Life ended from {selectedArchive.deathCause ?? "unknown causes"} · Final health {selectedArchive.state?.character?.health ?? "?"}/100</p>
+              )}
+              {selectedArchive.state?.character && (
+                <p>Final needs: hunger {selectedArchive.state.character.hunger}/100 · energy {selectedArchive.state.character.energy}/100</p>
+              )}
+              {selectedArchive.state?.illness && (
+                <p>Final illness: {selectedArchive.state.illness.type.replaceAll("_", " ")} ({selectedArchive.state.illness.severity})</p>
+              )}
+              <p>Treatments received: {selectedArchive.state?.treatmentHistory?.length ?? 0}</p>
+              {(selectedArchive.state?.inventory ?? []).length > 0 && (
+                <p>Inventory: {selectedArchive.state.inventory.map((item) => `${item.item_name} × ${item.quantity}`).join(", ")}</p>
+              )}
               <ul>
                 {(selectedArchive.state?.quest?.objectives ?? []).map((objective, index) => (
                   <li key={`${objective.description}-${index}`}>{objective.complete ? "Complete: " : "Pending: "}{objective.description}</li>
@@ -340,7 +415,7 @@ export default function App() {
               <div className="overline"><Compass size={13} /> PUROK SAN ISIDRO</div>
               <h2>{currentLocation?.name ?? "Barangay"}</h2>
             </div>
-            <div className="location-indicator"><MapPin size={14} /> LOCATION {gameState.character.locationId} / 5</div>
+            <div className="location-indicator"><MapPin size={14} /> LOCATION {gameState.character.locationId} / {locations.length}</div>
           </div>
           <div className="world-frame">
             {worldError && <p className="world-error" role="alert">{worldError}</p>}
@@ -358,12 +433,41 @@ export default function App() {
               <StatusMeter icon={<Zap size={15} />} label="Energy" value={gameState.character.energy} tone="energy" suffix="%" />
               <div className="money-status"><span>₱</span><div><small>POCKET MONEY</small><strong>₱{gameState.character.money}</strong></div></div>
             </div>
+            <div className={`survival-condition ${survivalStatus.level}`} role="status">
+              <span>CURRENT CONDITION</span><strong>{survivalStatus.condition}</strong>
+            </div>
+            <div className={`illness-indicator ${gameState.illness ? "ill" : "healthy"}`} aria-label="Health condition">
+              <span>HEALTH CONDITION</span>
+              <strong>{gameState.illness
+                ? `Ill · ${gameState.illness.type.replaceAll("_", " ")} (${gameState.illness.severity})`
+                : "Healthy"}</strong>
+              {gameState.illness && (
+                <small>{Math.ceil(gameState.illness.remainingMinutes / 60)} in-game hours remaining</small>
+              )}
+            </div>
+            {survivalStatus.warnings.length > 0 && (
+              <ul className={`survival-warnings ${survivalStatus.level}`} aria-label="Survival warnings">
+                {survivalStatus.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+              </ul>
+            )}
             <div className="inventory-row">
               <span><Database size={14} /> INVENTORY</span>
               {gameState.inventory.length
                 ? gameState.inventory.map((item) => <b key={item.item_name}>{item.item_name} × {item.quantity}</b>)
                 : <i>Your pockets are empty.</i>}
             </div>
+            <details className="survival-examples">
+              <summary>Food and sleep · SQL actions</summary>
+              <p>Eating quantity is optional and capped at 10 per action. Sleep is currently available only at approved rest locations; home is free.</p>
+              <pre>{`SELECT product_id, product_name, hunger_restore
+FROM food_items;`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id, quantity)
+VALUES ('EAT_ITEM', 4, 2);`}</pre>
+              <pre>{`SELECT location_id, location_name, rest_type, cost_pesos
+FROM rest_locations;`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('SLEEP', 1);`}</pre>
+            </details>
           </section>
         </section>
 
@@ -393,6 +497,36 @@ export default function App() {
             </ol>
           </section>
 
+          {gameState.character.locationId === 2 && (
+            <StorePanel
+              inventory={gameState.inventory}
+              money={gameState.character.money}
+              products={shopProducts}
+              result={result}
+              error={error}
+              storeInventory={gameState.storeInventory}
+            />
+          )}
+
+          {gameState.character.locationId === 10 && (
+            <MedicalPanel
+              money={gameState.character.money}
+              health={gameState.character.health}
+              energy={gameState.character.energy}
+              illness={gameState.illness}
+              treatmentHistory={gameState.treatmentHistory}
+              treatments={medicalTreatments}
+              result={result}
+              error={error}
+            />
+          )}
+
+          <EmploymentPanel
+            currentEmployment={gameState.currentEmployment}
+            employmentHistory={gameState.employmentHistory}
+            workSessions={gameState.workSessions}
+          />
+
           <section className="terminal-panel">
             <div className="terminal-title">
               <div className="terminal-icon"><Database size={16} /></div>
@@ -401,7 +535,7 @@ export default function App() {
             </div>
             <p className="terminal-hint">Read public records or submit a validated action. SQL is the only way to play.</p>
             <div className="table-tags">
-              {["locations", "residents", "dialogue_options", "clues", "quests", "quest_objectives", "player_status", "conversation_history"].map((name) => <span key={name}>{name}</span>)}
+              {["locations", "residents", "dialogue_options", "clues", "quests", "quest_objectives", "player_status", "conversation_history", "shop_inventory", "inventory", "available_jobs", "food_items", "available_treatments", "rest_locations"].map((name) => <span key={name}>{name}</span>)}
             </div>
             <form
               onSubmit={(event) => { event.preventDefault(); executeQuery(); }}
@@ -437,7 +571,7 @@ export default function App() {
                 <button type="button" onClick={() => insertQuery(`SELECT id, prompt\nFROM dialogue_options\nWHERE resident_id = ${gameState.activeConversation ?? -1};`)}>Dialogue options</button>
                 <button type="button" onClick={() => insertQuery(`SELECT id, name, location_type\nFROM locations;`)}>Locations</button>
               </div>
-              <button className="execute-button" type="submit" disabled={busy || !databaseReady}>
+              <button className="execute-button" type="submit" disabled={busy || !databaseReady || gameState.character.health <= 0}>
                 <Play size={14} fill="currentColor" /> {busy ? "Executing..." : "Execute query"} <kbd>Ctrl ↵</kbd>
               </button>
             </form>
@@ -506,4 +640,190 @@ function QueryTables({ tables }) {
       <p className="row-count">{table.values.length} row{table.values.length === 1 ? "" : "s"}</p>
     </div>
   ));
+}
+
+function StorePanel({ inventory, money, products, result, error, storeInventory }) {
+  const storeMessage = result?.type === "action" &&
+    ["BUY_ITEM", "SELL_ITEM"].includes(result.actionType)
+    ? result.message
+    : error || "Inspect the stock below, then use SQL to buy or sell one item per action.";
+  const ownedQuantity = (productId) =>
+    inventory.find((item) => item.product_id === productId)?.quantity ?? 0;
+  const stockFor = (productId) =>
+    storeInventory.find((entry) => entry.productId === productId)?.stock;
+
+  return (
+    <section className="store-panel" aria-label="Aling Maria's Sari-Sari Store">
+      <div className="store-heading">
+        <div><div className="overline">BUSINESS · LOCATION 2</div><h3>Aling Maria's Store</h3></div>
+        <strong>₱{money}</strong>
+      </div>
+      <p className="store-intro">Everyday essentials · Buyback is 50% of the listed price, rounded down.</p>
+      <div className="store-table-wrap">
+        <table className="store-table">
+          <thead><tr><th>Product</th><th>Buy</th><th>Sell</th><th>Stock</th><th>Owned</th></tr></thead>
+          <tbody>{products.map((product) => (
+            <tr key={product.id}>
+              <td>{product.name}</td>
+              <td>₱{product.pricePesos}</td>
+              <td>₱{product.sellPricePesos}</td>
+              <td>{stockFor(product.id) ?? "Unavailable"}</td>
+              <td>{ownedQuantity(product.id)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <p className={error ? "store-feedback error" : "store-feedback"} role="status">{storeMessage}</p>
+      <details className="store-examples">
+        <summary>SQL examples · one item per action</summary>
+        <div className="store-examples-grid">
+          <div><small>Browse products</small><pre>{`SELECT product_id, product_name, price, stock
+FROM shop_inventory;`}</pre></div>
+          <div><small>Check inventory</small><pre>{`SELECT item_name, quantity
+FROM inventory;`}</pre></div>
+          <div><small>Buy one item</small><pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('BUY_ITEM', 1);`}</pre></div>
+          <div><small>Sell one item</small><pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('SELL_ITEM', 1);`}</pre></div>
+        </div>
+      </details>
+    </section>
+  );
+}
+
+function MedicalPanel({ money, health, energy, illness, treatmentHistory, treatments, result, error }) {
+  const treatmentMessage = result?.type === "action" && result.actionType === "MEDICAL_TREATMENT"
+    ? result.message
+    : error || "Inspect treatment options, then use SQL to request care.";
+
+  return (
+    <section className="health-center-panel" aria-label="Barangay Health Center">
+      <div className="health-center-heading">
+        <div><div className="overline">COMMUNITY CARE · LOCATION 10</div><h3>Barangay Health Center</h3></div>
+        <strong>₱{money}</strong>
+      </div>
+      <p className="health-center-status">
+        Health {health}/100 · Energy {energy}/100 · {illness ? `${illness.type.replaceAll("_", " ")} (${illness.severity})` : "Healthy"}
+      </p>
+      <div className="health-center-table-wrap">
+        <table className="health-center-table">
+          <thead><tr><th>ID</th><th>Treatment</th><th>Cost</th><th>Care provided</th></tr></thead>
+          <tbody>{treatments.map((treatment) => (
+            <tr key={treatment.id}>
+              <td>{treatment.id}</td>
+              <td>{treatment.name}</td>
+              <td>₱{treatment.costPesos}</td>
+              <td>{treatment.description}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <p className={error ? "health-center-feedback error" : "health-center-feedback"} role="status">{treatmentMessage}</p>
+      <details className="health-center-examples">
+        <summary>Health services · SQL actions</summary>
+        <pre>{`SELECT treatment_id, treatment_name, cost_pesos, description
+FROM available_treatments;`}</pre>
+        <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('MEDICAL_TREATMENT', 1);`}</pre>
+      </details>
+      <details className="treatment-history">
+        <summary>Treatment history · {treatmentHistory.length}</summary>
+        {treatmentHistory.length
+          ? <ul>{[...treatmentHistory].reverse().map((entry) => (
+            <li key={entry.id}>
+              Day {entry.day} · {treatments.find((treatment) => treatment.id === entry.treatmentId)?.name}
+              {" · "}₱{entry.costPesos}
+            </li>
+          ))}</ul>
+          : <p>No treatments recorded for this life.</p>}
+      </details>
+    </section>
+  );
+}
+
+function EmploymentPanel({ currentEmployment, employmentHistory, workSessions }) {
+  const activeJob = jobs.find((job) => job.id === currentEmployment?.jobId);
+  const totalWages = workSessions.reduce((total, session) => total + session.wagePesos, 0);
+  const recentSessions = [...workSessions].slice(-8).reverse();
+
+  return (
+    <section className="employment-panel" aria-label="Employment and income">
+      <div className="employment-heading">
+        <div><div className="overline">WORK & INCOME</div><h3>Employment</h3></div>
+        <span className={activeJob ? "employment-status active" : "employment-status"}>
+          {activeJob ? "EMPLOYED" : "UNEMPLOYED"}
+        </span>
+      </div>
+      <div className="employment-stats">
+        <div><small>CURRENT JOB</small><strong>{activeJob?.name ?? "None"}</strong></div>
+        <div><small>SESSIONS</small><strong>{workSessions.length}</strong></div>
+        <div><small>WAGES EARNED</small><strong>₱{totalWages}</strong></div>
+      </div>
+      {activeJob && (
+        <p className="current-job-location">
+          {locations.find((location) => location.id === activeJob.locationId)?.name}
+        </p>
+      )}
+      <p className="employment-rules">
+        Sessions take {WORK_SESSION_MINUTES} minutes, cost {WORK_ENERGY_COST} energy, and hunger rises with in-game time.
+        Shift: 6:00 AM–6:00 PM; up to {MAX_WORK_SESSIONS_PER_DAY} sessions per day.
+      </p>
+      <div className="jobs-table-wrap">
+        <table className="jobs-table">
+          <thead><tr><th>ID</th><th>Job</th><th>Workplace</th><th>Wage/session</th></tr></thead>
+          <tbody>{jobs.map((job) => (
+            <tr key={job.id}>
+              <td>{job.id}</td>
+              <td>{job.name}</td>
+              <td>{locations.find((location) => location.id === job.locationId)?.name}</td>
+              <td>₱{job.wagePesos}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <details className="employment-history">
+        <summary>Employment and work history</summary>
+        <ul className="employment-contracts">
+          {employmentHistory.length ? employmentHistory.map((employment) => {
+            const job = jobs.find((entry) => entry.id === employment.jobId);
+            return (
+              <li key={employment.id}>
+                {job?.name} · started Day {employment.startDay}
+                {employment.endDay === null ? " · current" : ` · left Day ${employment.endDay}`}
+              </li>
+            );
+          }) : <li>No employment history yet.</li>}
+        </ul>
+        <div className="work-history-table-wrap">
+          <table className="jobs-table work-history-table">
+            <thead><tr><th>Day</th><th>Job</th><th>Time</th><th>Wage</th></tr></thead>
+            <tbody>{recentSessions.length ? recentSessions.map((session) => (
+              <tr key={session.id}>
+                <td>{session.day}</td>
+                <td>{jobs.find((job) => job.id === session.jobId)?.name}</td>
+                <td>{formatTime(session.startMinutes)}–{formatTime(session.endMinutes)}</td>
+                <td>₱{session.wagePesos}</td>
+              </tr>
+            )) : <tr><td colSpan="4">No completed work sessions yet.</td></tr>}</tbody>
+          </table>
+          {workSessions.length > recentSessions.length && (
+            <small>Showing the {recentSessions.length} most recent of {workSessions.length} sessions.</small>
+          )}
+        </div>
+      </details>
+      <details className="employment-examples">
+        <summary>SQL examples · one action per statement</summary>
+        <div className="employment-examples-grid">
+          <div><small>Browse available jobs</small><pre>{`SELECT job_id, job_name, location_name, wage_per_session
+FROM available_jobs;`}</pre></div>
+          <div><small>Accept job 1 at its workplace</small><pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('ACCEPT_JOB', 1);`}</pre></div>
+          <div><small>Complete one work session</small><pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('WORK', 1);`}</pre></div>
+          <div><small>Leave job 1</small><pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('LEAVE_JOB', 1);`}</pre></div>
+        </div>
+      </details>
+    </section>
+  );
 }

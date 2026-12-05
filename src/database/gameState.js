@@ -1,4 +1,5 @@
 import { quest } from "./storyData.js";
+import { createInitialStoreInventory } from "./shopData.js";
 
 export function createInitialGameState() {
   return {
@@ -23,6 +24,22 @@ export function createInitialGameState() {
     },
     activeConversation: null,
     inventory: [],
+    storeInventory: createInitialStoreInventory(),
+    storeTransactions: [],
+    foodConsumptions: [],
+    sleepSessions: [],
+    illness: null,
+    treatmentHistory: [],
+    survival: {
+      hungerRemainderMinutes: 0,
+      severeHungerMinutes: 0,
+      severeExhaustionMinutes: 0,
+      illnessRiskMinutes: 0,
+      deathCause: null,
+    },
+    currentEmployment: null,
+    employmentHistory: [],
+    workSessions: [],
     discoveries: {
       residentIds: [],
       clueIds: [],

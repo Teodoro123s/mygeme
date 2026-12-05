@@ -4,6 +4,11 @@ import privateSchema from "./schema.sql?raw";
 import publicSchema from "./publicSchema.sql?raw";
 import { dialogueOptions, quest } from "./storyData.js";
 import { clues, connections, locations, residents } from "./worldData.js";
+import { createInitialStoreInventory, shopProducts } from "./shopData.js";
+import { jobRequirements, jobs } from "./jobData.js";
+import { foodItems } from "./foodData.js";
+import { medicalTreatments } from "./medicalData.js";
+import { SLEEP_LOCATIONS } from "./survivalSystem.js";
 
 export { dialogueOptions, quest } from "./storyData.js";
 export { clues, connections, locations, residents } from "./worldData.js";
@@ -48,6 +53,47 @@ function seedPublicDatabase(queryDb) {
     quest.description,
     quest.reward_money,
   ]]);
+  const locationById = new Map(locations.map((location) => [location.id, location]));
+  seedTable(queryDb, `INSERT INTO available_jobs
+    (job_id, job_name, location_id, location_name, wage_per_session, minimum_energy,
+     max_sessions_per_day, shift_start_minute, shift_end_minute)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, jobs.map((job) => {
+    const requirement = jobRequirements.find((entry) => entry.jobId === job.id);
+    return [
+      job.id,
+      job.name,
+      job.locationId,
+      locationById.get(job.locationId).name,
+      job.wagePesos,
+      requirement.minimumEnergy,
+      requirement.maxSessionsPerDay,
+      requirement.shiftStartMinute,
+      requirement.shiftEndMinute,
+    ];
+  }));
+  seedTable(queryDb, "INSERT INTO food_items VALUES (?, ?, ?)", foodItems.map((item) => [
+    item.productId,
+    item.name,
+    item.hungerRestore,
+  ]));
+  seedTable(queryDb, `INSERT INTO available_treatments
+    (treatment_id, treatment_name, location_id, location_name, cost_pesos, description)
+    VALUES (?, ?, ?, ?, ?, ?)`, medicalTreatments.map((treatment) => [
+    treatment.id,
+    treatment.name,
+    treatment.locationId,
+    locationById.get(treatment.locationId).name,
+    treatment.costPesos,
+    treatment.description,
+  ]));
+  seedTable(queryDb, `INSERT INTO rest_locations
+    (location_id, location_name, rest_type, cost_pesos) VALUES (?, ?, ?, ?)`,
+  SLEEP_LOCATIONS.map((restLocation) => [
+    restLocation.locationId,
+    locationById.get(restLocation.locationId).name,
+    restLocation.label,
+    restLocation.costPesos,
+  ]));
   queryDb.run("PRAGMA query_only = ON");
 }
 
@@ -81,6 +127,8 @@ export function syncPublicDatabase(queryDb, state) {
       "dialogue_options",
       "player_status",
       "conversation_history",
+      "shop_inventory",
+      "inventory",
     ].forEach((table) => queryDb.run(`DELETE FROM ${table}`));
 
     insertRows(queryDb, "INSERT INTO residents VALUES (?, ?, ?, ?, ?, ?)",
@@ -114,8 +162,9 @@ export function syncPublicDatabase(queryDb, state) {
         option.option_key,
       ]));
     seedTable(queryDb, `INSERT INTO player_status
-      (player_name, health, hunger, energy, money, location_id, day, minutes, weather)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [[
+      (player_name, health, hunger, energy, money, location_id, day, minutes, weather,
+       illness_type, illness_severity, illness_minutes_remaining)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [[
       state.character.name,
       state.character.health,
       state.character.hunger,
@@ -125,6 +174,9 @@ export function syncPublicDatabase(queryDb, state) {
       state.day,
       state.minutes,
       state.weather,
+      state.illness?.type ?? null,
+      state.illness?.severity ?? null,
+      state.illness?.remainingMinutes ?? 0,
     ]]);
     insertRows(queryDb, `INSERT INTO conversation_history
       (resident_id, entry_type, message, day, minutes) VALUES (?, ?, ?, ?, ?)`,
@@ -135,6 +187,18 @@ export function syncPublicDatabase(queryDb, state) {
       entry.day,
       entry.minutes,
     ]));
+    const stockByProduct = new Map(state.storeInventory.map((entry) => [entry.productId, entry.stock]));
+    insertRows(queryDb, `INSERT INTO shop_inventory
+      (product_id, product_name, price, sell_price, stock) VALUES (?, ?, ?, ?, ?)`,
+    shopProducts.map((product) => [
+      product.id,
+      product.name,
+      product.pricePesos,
+      product.sellPricePesos,
+      stockByProduct.get(product.id),
+    ]));
+    insertRows(queryDb, "INSERT INTO inventory (item_name, quantity) VALUES (?, ?)",
+      state.inventory.map((item) => [item.item_name, item.quantity]));
     queryDb.run("COMMIT");
     transactionOpen = false;
   } catch (error) {
@@ -173,6 +237,46 @@ export async function initializeGameDatabase() {
       seedTable(privateDb, "INSERT INTO players VALUES (?, ?)", [[1, "Bayan"]]);
       seedTable(privateDb, "INSERT INTO player_status VALUES (?, ?, ?, ?, ?, ?)", [[1, 100, 0, 100, 500, 1]]);
       seedTable(privateDb, "INSERT INTO game_clock VALUES (?, ?, ?, ?)", [[1, 1, 480, "Sunny"]]);
+      seedTable(privateDb, `INSERT INTO player_illness
+        (player_id, illness_type, severity, started_day, started_minutes, duration_minutes,
+         remaining_minutes, illness_risk_minutes)
+        VALUES (?, NULL, NULL, NULL, NULL, NULL, 0, 0)`, [[1]]);
+      seedTable(privateDb, "INSERT INTO store_products VALUES (?, ?, ?, ?)", shopProducts.map((product) => [
+        product.id,
+        product.name,
+        product.pricePesos,
+        product.sellPricePesos,
+      ]));
+      seedTable(privateDb, "INSERT INTO store_inventory VALUES (?, ?)", createInitialStoreInventory().map((entry) => [
+        entry.productId,
+        entry.stock,
+      ]));
+      seedTable(privateDb, `INSERT INTO medical_treatments
+        (treatment_id, treatment_name, location_id, cost_pesos, health_restore, energy_restore, clears_illness)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`, medicalTreatments.map((treatment) => [
+        treatment.id,
+        treatment.name,
+        treatment.locationId,
+        treatment.costPesos,
+        treatment.healthRestore,
+        treatment.energyRestore,
+        Number(treatment.clearsIllness),
+      ]));
+      seedTable(privateDb, "INSERT INTO jobs VALUES (?, ?, ?, ?)", jobs.map((job) => [
+        job.id,
+        job.name,
+        job.locationId,
+        job.wagePesos,
+      ]));
+      seedTable(privateDb, `INSERT INTO job_requirements
+        (job_id, minimum_energy, max_sessions_per_day, shift_start_minute, shift_end_minute)
+        VALUES (?, ?, ?, ?, ?)`, jobRequirements.map((requirement) => [
+        requirement.jobId,
+        requirement.minimumEnergy,
+        requirement.maxSessionsPerDay,
+        requirement.shiftStartMinute,
+        requirement.shiftEndMinute,
+      ]));
       seedTable(privateDb, "INSERT INTO quests VALUES (?, ?, ?, ?)", [[quest.id, quest.title, quest.description, quest.reward_money]]);
       seedTable(privateDb, "INSERT INTO player_quests VALUES (?, ?, ?, ?)", [[1, 1, "available", 0]]);
       const objectiveRows = quest.objectives.map((description, index) => [index + 1, quest.id, index + 1, description]);

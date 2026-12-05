@@ -1,5 +1,6 @@
 import { applyAction } from "./actionProcessor.js";
 import { initializeGameDatabase } from "./initialize.js";
+import { MAX_EAT_QUANTITY } from "./foodData.js";
 
 export const MAX_SQL_LENGTH = 2048;
 export const MAX_RESULT_ROWS = 200;
@@ -114,10 +115,13 @@ export function parseValidatedAction(ast) {
   ) {
     throw new Error("Only SELECT queries and validated player_actions are allowed.");
   }
+  const columns = ast.columns?.map((column) => column.toLowerCase());
   if (
-    ast.columns?.length !== 2 ||
-    ast.columns[0].toLowerCase() !== "action_type" ||
-    ast.columns[1].toLowerCase() !== "target_id" ||
+    !columns ||
+    (columns.length !== 2 && columns.length !== 3) ||
+    columns[0] !== "action_type" ||
+    columns[1] !== "target_id" ||
+    (columns.length === 3 && columns[2] !== "quantity") ||
     ast.prefix ||
     ast.or ||
     ast.on_duplicate_update ||
@@ -127,19 +131,40 @@ export function parseValidatedAction(ast) {
   }
 
   const rows = ast.values?.values;
-  if (!rows || rows.length !== 1 || rows[0].type !== "expr_list" || rows[0].value.length !== 2) {
-    throw new Error("Player actions require one action type and one numeric target ID.");
+  if (
+    !rows ||
+    rows.length !== 1 ||
+    rows[0].type !== "expr_list" ||
+    rows[0].value.length !== columns.length
+  ) {
+    throw new Error("Player actions require one action type, target ID, and optional quantity.");
   }
-  const [typeValue, targetValue] = rows[0].value;
-  if (typeValue.type !== "single_quote_string" || targetValue.type !== "number") {
-    throw new Error("Player actions accept only a quoted action type and numeric target ID.");
+  const [typeValue, targetValue, quantityValue] = rows[0].value;
+  if (
+    typeValue.type !== "single_quote_string" ||
+    targetValue.type !== "number" ||
+    (columns.length === 3 && quantityValue?.type !== "number")
+  ) {
+    throw new Error("Player actions accept a quoted action type and numeric target and quantity.");
   }
   const actionType = String(typeValue.value).toUpperCase();
   const targetId = Number(targetValue.value);
+  const quantity = columns.length === 3 ? Number(quantityValue.value) : undefined;
   if (!Number.isSafeInteger(targetId) || targetId <= 0) {
     throw new Error("Action target must be a positive whole number.");
   }
-  return { actionType, targetId };
+  if (
+    quantity !== undefined &&
+    (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_EAT_QUANTITY)
+  ) {
+    throw new Error(`Food quantity must be a whole number between 1 and ${MAX_EAT_QUANTITY}.`);
+  }
+  if (quantity !== undefined && actionType !== "EAT_ITEM") {
+    throw new Error("Only EAT_ITEM supports a quantity.");
+  }
+  return quantity === undefined
+    ? { actionType, targetId }
+    : { actionType, targetId, quantity };
 }
 
 export async function runPlayerSql(sql, state, databases) {
@@ -166,12 +191,20 @@ export async function runPlayerSql(sql, state, databases) {
     }
   }
 
-  const { actionType, targetId } = parseValidatedAction(ast);
-  const { state: nextState, message, dialogue } = applyAction(privateDb, actionType, targetId, state, queryDb);
+  const { actionType, targetId, quantity } = parseValidatedAction(ast);
+  const { state: nextState, message, dialogue } = applyAction(
+    privateDb,
+    actionType,
+    targetId,
+    state,
+    queryDb,
+    quantity,
+  );
   return {
     kind: "action",
     state: nextState,
     message,
+    actionType,
     dialogue: Boolean(dialogue),
     affectedRows: 1,
   };

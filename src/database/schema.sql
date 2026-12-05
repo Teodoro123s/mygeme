@@ -48,14 +48,15 @@ CREATE TABLE player_actions (
   action_type TEXT NOT NULL,
   target_id INTEGER NOT NULL,
   day INTEGER NOT NULL,
-  minutes INTEGER NOT NULL
+  minutes INTEGER NOT NULL,
+  quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity BETWEEN 1 AND 10)
 );
 
 CREATE TABLE conversations (
   id INTEGER PRIMARY KEY,
   player_id INTEGER NOT NULL REFERENCES players(id),
   resident_id INTEGER NOT NULL REFERENCES residents(id),
-  entry_type TEXT NOT NULL CHECK (entry_type IN ('TALK', 'DIALOGUE')),
+  entry_type TEXT NOT NULL CHECK (entry_type IN ('TALK', 'DIALOGUE', 'STORE')),
   message TEXT NOT NULL,
   day INTEGER NOT NULL,
   minutes INTEGER NOT NULL
@@ -105,11 +106,175 @@ CREATE TABLE player_quest_objectives (
   PRIMARY KEY (player_id, objective_id)
 );
 
+CREATE TABLE store_products (
+  product_id INTEGER PRIMARY KEY,
+  product_name TEXT NOT NULL UNIQUE,
+  price_pesos INTEGER NOT NULL CHECK (price_pesos > 0),
+  sell_price_pesos INTEGER NOT NULL CHECK (sell_price_pesos > 0)
+);
+
+CREATE TABLE store_inventory (
+  product_id INTEGER PRIMARY KEY REFERENCES store_products(product_id),
+  stock INTEGER NOT NULL CHECK (stock >= 0)
+);
+
 CREATE TABLE inventory (
   id INTEGER PRIMARY KEY,
   player_id INTEGER NOT NULL REFERENCES players(id),
   item_name TEXT NOT NULL,
-  quantity INTEGER NOT NULL CHECK (quantity > 0)
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  product_id INTEGER REFERENCES store_products(product_id),
+  UNIQUE (player_id, item_name),
+  UNIQUE (player_id, product_id)
+);
+
+CREATE TABLE purchase_history (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES store_products(product_id),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  unit_price_pesos INTEGER NOT NULL CHECK (unit_price_pesos > 0),
+  total_price_pesos INTEGER NOT NULL CHECK (total_price_pesos > 0),
+  day INTEGER NOT NULL CHECK (day > 0),
+  minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439)
+);
+
+CREATE TABLE selling_history (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES store_products(product_id),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  unit_price_pesos INTEGER NOT NULL CHECK (unit_price_pesos > 0),
+  total_price_pesos INTEGER NOT NULL CHECK (total_price_pesos > 0),
+  day INTEGER NOT NULL CHECK (day > 0),
+  minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439)
+);
+
+CREATE TABLE food_consumption_history (
+  consumption_id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES store_products(product_id),
+  quantity INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 10),
+  hunger_before INTEGER NOT NULL CHECK (hunger_before BETWEEN 0 AND 100),
+  hunger_after INTEGER NOT NULL CHECK (hunger_after BETWEEN 0 AND 100),
+  hunger_restored INTEGER NOT NULL CHECK (hunger_restored BETWEEN 0 AND 100),
+  day INTEGER NOT NULL CHECK (day > 0),
+  minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439)
+);
+
+CREATE TABLE sleep_history (
+  sleep_id INTEGER PRIMARY KEY,
+  location_id INTEGER NOT NULL REFERENCES locations(id),
+  cost_pesos INTEGER NOT NULL CHECK (cost_pesos >= 0),
+  start_day INTEGER NOT NULL CHECK (start_day > 0),
+  start_minutes INTEGER NOT NULL CHECK (start_minutes BETWEEN 0 AND 1439),
+  end_day INTEGER NOT NULL CHECK (end_day >= start_day),
+  end_minutes INTEGER NOT NULL CHECK (end_minutes BETWEEN 0 AND 1439),
+  duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+  health_before INTEGER NOT NULL CHECK (health_before BETWEEN 0 AND 100),
+  health_after INTEGER NOT NULL CHECK (health_after BETWEEN 0 AND 100),
+  hunger_before INTEGER NOT NULL CHECK (hunger_before BETWEEN 0 AND 100),
+  hunger_after INTEGER NOT NULL CHECK (hunger_after BETWEEN 0 AND 100),
+  energy_before INTEGER NOT NULL CHECK (energy_before BETWEEN 0 AND 100),
+  energy_after INTEGER NOT NULL CHECK (energy_after BETWEEN 0 AND 100),
+  illness_type_before TEXT,
+  illness_type_after TEXT
+);
+
+CREATE TABLE player_illness (
+  player_id INTEGER PRIMARY KEY REFERENCES players(id),
+  illness_type TEXT,
+  severity TEXT,
+  started_day INTEGER,
+  started_minutes INTEGER,
+  duration_minutes INTEGER,
+  remaining_minutes INTEGER NOT NULL CHECK (remaining_minutes BETWEEN 0 AND 720),
+  illness_risk_minutes INTEGER NOT NULL CHECK (illness_risk_minutes BETWEEN 0 AND 239),
+  CHECK (
+    (illness_type IS NULL AND severity IS NULL AND started_day IS NULL AND
+      started_minutes IS NULL AND duration_minutes IS NULL AND remaining_minutes = 0) OR
+    (illness_type IS NOT NULL AND severity IN ('mild', 'moderate') AND started_day > 0 AND
+      started_minutes BETWEEN 0 AND 1439 AND duration_minutes > 0 AND
+      remaining_minutes BETWEEN 1 AND duration_minutes)
+  )
+);
+
+CREATE TABLE medical_treatments (
+  treatment_id INTEGER PRIMARY KEY,
+  treatment_name TEXT NOT NULL UNIQUE,
+  location_id INTEGER NOT NULL REFERENCES locations(id),
+  cost_pesos INTEGER NOT NULL CHECK (cost_pesos > 0),
+  health_restore INTEGER NOT NULL CHECK (health_restore BETWEEN 0 AND 100),
+  energy_restore INTEGER NOT NULL CHECK (energy_restore BETWEEN 0 AND 100),
+  clears_illness INTEGER NOT NULL CHECK (clears_illness IN (0, 1))
+);
+
+CREATE TABLE treatment_history (
+  treatment_id INTEGER NOT NULL REFERENCES medical_treatments(treatment_id),
+  treatment_number INTEGER NOT NULL PRIMARY KEY,
+  location_id INTEGER NOT NULL REFERENCES locations(id),
+  cost_pesos INTEGER NOT NULL CHECK (cost_pesos > 0),
+  health_before INTEGER NOT NULL CHECK (health_before BETWEEN 1 AND 100),
+  health_after INTEGER NOT NULL CHECK (health_after BETWEEN 1 AND 100),
+  energy_before INTEGER NOT NULL CHECK (energy_before BETWEEN 0 AND 100),
+  energy_after INTEGER NOT NULL CHECK (energy_after BETWEEN 0 AND 100),
+  illness_type_before TEXT,
+  day INTEGER NOT NULL CHECK (day > 0),
+  minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439)
+);
+
+CREATE TABLE jobs (
+  job_id INTEGER PRIMARY KEY,
+  job_name TEXT NOT NULL UNIQUE,
+  location_id INTEGER NOT NULL REFERENCES locations(id),
+  wage_pesos INTEGER NOT NULL CHECK (wage_pesos > 0)
+);
+
+CREATE TABLE job_requirements (
+  job_id INTEGER PRIMARY KEY REFERENCES jobs(job_id),
+  minimum_energy INTEGER NOT NULL CHECK (minimum_energy BETWEEN 0 AND 100),
+  max_sessions_per_day INTEGER NOT NULL CHECK (max_sessions_per_day > 0),
+  shift_start_minute INTEGER NOT NULL CHECK (shift_start_minute BETWEEN 0 AND 1439),
+  shift_end_minute INTEGER NOT NULL CHECK (shift_end_minute BETWEEN 1 AND 1440),
+  CHECK (shift_end_minute > shift_start_minute)
+);
+
+CREATE TABLE employment_history (
+  employment_id INTEGER PRIMARY KEY,
+  player_id INTEGER NOT NULL REFERENCES players(id),
+  job_id INTEGER NOT NULL REFERENCES jobs(job_id),
+  started_day INTEGER NOT NULL CHECK (started_day > 0),
+  started_minutes INTEGER NOT NULL CHECK (started_minutes BETWEEN 0 AND 1439),
+  ended_day INTEGER,
+  ended_minutes INTEGER,
+  UNIQUE (employment_id, job_id),
+  CHECK (
+    (ended_day IS NULL AND ended_minutes IS NULL) OR
+    (ended_day >= started_day AND ended_minutes BETWEEN 0 AND 1439)
+  )
+);
+
+CREATE TABLE player_employment (
+  player_id INTEGER PRIMARY KEY REFERENCES players(id),
+  employment_id INTEGER NOT NULL UNIQUE REFERENCES employment_history(employment_id)
+);
+
+CREATE TABLE work_sessions (
+  work_session_id INTEGER PRIMARY KEY,
+  employment_id INTEGER NOT NULL,
+  job_id INTEGER NOT NULL,
+  work_day INTEGER NOT NULL CHECK (work_day > 0),
+  start_minute INTEGER NOT NULL CHECK (start_minute BETWEEN 0 AND 1439),
+  end_minute INTEGER NOT NULL CHECK (end_minute BETWEEN 1 AND 1440),
+  energy_before INTEGER NOT NULL CHECK (energy_before BETWEEN 0 AND 100),
+  wage_pesos INTEGER NOT NULL CHECK (wage_pesos > 0),
+  FOREIGN KEY (employment_id, job_id) REFERENCES employment_history(employment_id, job_id),
+  UNIQUE (employment_id, work_day, start_minute),
+  CHECK (end_minute > start_minute)
+);
+
+CREATE TABLE wage_payments (
+  work_session_id INTEGER PRIMARY KEY REFERENCES work_sessions(work_session_id),
+  amount_pesos INTEGER NOT NULL CHECK (amount_pesos > 0),
+  paid_day INTEGER NOT NULL CHECK (paid_day > 0),
+  paid_minutes INTEGER NOT NULL CHECK (paid_minutes BETWEEN 0 AND 1439)
 );
 
 CREATE TABLE game_clock (

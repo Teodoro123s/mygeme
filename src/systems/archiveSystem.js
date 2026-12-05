@@ -1,7 +1,7 @@
 import { ACTIVE_SAVE_ID, openSaveDatabase } from "./saveDatabase.js";
-import { SAVE_FORMAT_VERSION } from "./saveSystem.js";
+import { SAVE_FORMAT_VERSION, validateSave } from "./saveSystem.js";
 
-export const ARCHIVE_FORMAT_VERSION = 1;
+export const ARCHIVE_FORMAT_VERSION = 2;
 
 function assertArchiveId(id) {
   if (typeof id !== "string" || !/^life-[a-zA-Z0-9-]+$/.test(id)) {
@@ -23,6 +23,7 @@ export async function archiveAndStartNewGame(currentState) {
         id: `life-${crypto.randomUUID()}`,
         recordType: "archived-life",
         archiveVersion: ARCHIVE_FORMAT_VERSION,
+        outcome: "new-life",
         sourceSaveVersion: activeRecord?.version ?? 1,
         version: SAVE_FORMAT_VERSION,
         state: stateToArchive,
@@ -44,6 +45,50 @@ export async function archiveAndStartNewGame(currentState) {
     transaction.onabort = () => {
       db.close();
       reject(new Error("Starting a new life was interrupted."));
+    };
+  });
+}
+
+export async function archiveDeadLife(deadState) {
+  if (!validateSave(deadState) || deadState.character.health !== 0) {
+    throw new Error("Only a valid character whose health reached zero can be archived as deceased.");
+  }
+  const db = await openSaveDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(["saves", "history"], "readwrite");
+    const historyStore = transaction.objectStore("history");
+    const savesStore = transaction.objectStore("saves");
+    const activeRequest = savesStore.get(ACTIVE_SAVE_ID);
+    activeRequest.onsuccess = () => {
+      try {
+        historyStore.add({
+          id: `life-${crypto.randomUUID()}`,
+          recordType: "archived-life",
+          archiveVersion: ARCHIVE_FORMAT_VERSION,
+          outcome: "death",
+          deathCause: deadState.survival.deathCause,
+          sourceSaveVersion: activeRequest.result?.version ?? SAVE_FORMAT_VERSION,
+          version: SAVE_FORMAT_VERSION,
+          state: deadState,
+          archivedAt: new Date().toISOString(),
+        });
+        savesStore.delete(ACTIVE_SAVE_ID);
+      } catch {
+        transaction.abort();
+      }
+    };
+    activeRequest.onerror = () => transaction.abort();
+    transaction.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      db.close();
+      reject(new Error("Could not archive the deceased life."));
+    };
+    transaction.onabort = () => {
+      db.close();
+      reject(new Error("The deceased life was not archived; its active save was preserved."));
     };
   });
 }
