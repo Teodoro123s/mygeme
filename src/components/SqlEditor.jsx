@@ -1,0 +1,18 @@
+import CodeMirror from "@uiw/react-codemirror";
+import { sql } from "@codemirror/lang-sql";
+
+const extensions = [sql()];
+
+export default function SqlEditor({ value, onChange, onCreateEditor }) {
+  return (
+    <CodeMirror
+      value={value}
+      height="150px"
+      extensions={extensions}
+      onChange={onChange}
+      onCreateEditor={onCreateEditor}
+      basicSetup={{ lineNumbers: true, foldGutter: false, highlightActiveLine: true }}
+      aria-label="SQL query editor"
+    />
+  );
+}
