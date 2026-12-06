@@ -2,19 +2,14 @@ import { getResidentWorldStatus } from "./npcScheduleData.js";
 import { residents } from "./worldData.js";
 import { getWorldPeriod } from "./worldTime.js";
 import { GOSSIP_CATALOG } from "./socialData.js";
+import { getMysteryRevelationRecord } from "./mysterySystem.js";
+import { BALANCE } from "./balanceConfig.js";
 
-export const RELATIONSHIP_MAX = 100;
-export const SOCIAL_HISTORY_LIMIT = 200;
-
-const RELATIONSHIP_LEVELS = Object.freeze([
-  { minimum: 60, label: "Close Friend" },
-  { minimum: 30, label: "Friendly" },
-  { minimum: 10, label: "Acquaintance" },
-  { minimum: 0, label: "Stranger" },
-]);
+export const RELATIONSHIP_MAX = BALANCE.social.relationshipMaximum;
+export const SOCIAL_HISTORY_LIMIT = BALANCE.social.historyLimit;
 
 export function getFriendshipStatus(score) {
-  return RELATIONSHIP_LEVELS.find((level) => score >= level.minimum).label;
+  return BALANCE.social.relationshipLevels.find((level) => score >= level.minimum).label;
 }
 
 export function createInitialRelationships() {
@@ -38,8 +33,17 @@ export function getAvailableGossip(state) {
   return GOSSIP_CATALOG.filter((gossip) => {
     if (!gossip.availablePeriods.includes(period)) return false;
     if (gossip.requiresQuestActive && state.quest.status !== "active") return false;
+    if (gossip.requiresMysteryActive && state.mystery?.status !== "ACTIVE") return false;
+    if (
+      Number.isInteger(gossip.requiresMysteryRevelationId) &&
+      !getMysteryRevelationRecord(state.mystery, gossip.requiresMysteryRevelationId)
+    ) return false;
+    if (
+      gossip.requiresMysteryDecision &&
+      state.mystery?.outcome !== gossip.requiresMysteryDecision
+    ) return false;
     if (state.gossipDiscoveries.some((discovery) => discovery.gossipId === gossip.id)) return false;
-    const presence = getResidentWorldStatus(gossip.sourceResidentId, state.minutes);
+    const presence = getResidentWorldStatus(gossip.sourceResidentId, state.minutes, state);
     if (
       !presence ||
       presence.locationId !== state.character.locationId ||
@@ -64,11 +68,11 @@ export function recordRelationshipInteraction(state, residentId, {
   const canGain = !dailyGainLimit || relationship.lastRelationshipGainDay !== day;
   const nextScore = Math.min(
     RELATIONSHIP_MAX,
-    relationship.score + (canGain ? scoreChange : 0),
+    Math.max(0, relationship.score + (canGain ? scoreChange : 0)),
   );
   const nextTrust = Math.min(
     RELATIONSHIP_MAX,
-    relationship.trust + (canGain ? trustChange : 0),
+    Math.max(0, relationship.trust + (canGain ? trustChange : 0)),
   );
   const scoreDelta = nextScore - relationship.score;
   const trustDelta = nextTrust - relationship.trust;

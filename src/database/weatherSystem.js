@@ -52,11 +52,18 @@ const WEATHER_ACTIVITIES = Object.freeze([
     activity: "Health Center treatment",
     indoor: true,
   },
+  {
+    actionType: "FISH",
+    locationId: 11,
+    activity: "Riverside fishing",
+    indoor: false,
+  },
 ]);
 
 const RESTRICTED_WEATHER = new Set(["RAINY", "STORMY"]);
 const WEATHER_ACTIVITY_RESTRICTIONS = new Map([
   ["WORK:8", "Rice Farm field work is paused during rain and storms."],
+  ["FISH:11", "Fishing is paused during rain and storms."],
 ]);
 
 export function getWeatherById(weatherId) {

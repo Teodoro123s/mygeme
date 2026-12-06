@@ -1,5 +1,59 @@
 @import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap");
 
+/* Shared low-emphasis text uses a darker neutral to retain WCAG AA contrast. */
+.game-brand p,
+.overline,
+.location-indicator,
+.character-title > span,
+.meter-top,
+.money-status small,
+.inventory-row,
+.inventory-row i,
+.survival-condition span,
+.illness-indicator > span,
+.illness-indicator small,
+.survival-examples,
+.survival-examples p,
+.quest-description,
+.objective-list li,
+.quest-next span,
+.social-heading > span,
+.social-resident,
+.social-resident small,
+.social-score,
+.social-empty,
+.rumor-entry p,
+.rumor-entry span,
+.social-subheading,
+.store-intro,
+.store-table th,
+.store-examples,
+.health-center-status,
+.employment-panel,
+.employment-summary small,
+.world-caption,
+.history-panel > p,
+.history-entry small,
+.archive-inspection,
+.archive-inspection > small,
+.panel-title button,
+.database-status,
+.resident-chip,
+.resident-names,
+.row-count,
+.output-empty {
+  color: #526052;
+}
+
+button:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 3px solid #315d78;
+  outline-offset: 3px;
+}
+
 :root {
   font-family: "DM Sans", sans-serif;
   color: #23332b;
@@ -105,6 +159,25 @@ button { font: inherit; cursor: pointer; }
 .quest-badge { margin-left: auto; padding: 4px 7px; border: 1px solid #dcded0; color: #829075; background: #f1f3e9; font: 8px "DM Mono", monospace; letter-spacing: .5px; }
 .quest-badge.active { color: #957648; border-color: #e7dcc1; background: #f7f0df; }
 .quest-badge.completed { color: #67835c; border-color: #d2e0cd; background: #eaf1e4; }
+.danger-panel { border: 1px solid #d9d8cc; padding: 13px 15px 11px; background: #faf9f2; }
+.danger-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.danger-heading h3 { margin: 0; color: #3b503d; font-size: 14px; font-weight: 600; }
+.danger-level { padding: 4px 7px; color: #6f8768; background: #edf2e6; font: 8px "DM Mono", monospace; }
+.danger-level.low { color: #8d733f; background: #f8f2e5; }
+.danger-level.moderate { color: #a16d39; background: #f8ecdf; }
+.danger-level.high { color: #964c43; background: #f7eae6; }
+.danger-status { margin: 8px 0 6px; color: #64765d; font-size: 9px; line-height: 1.5; }
+.danger-status.warning { color: #9c5748; }
+.danger-facts { display: flex; flex-wrap: wrap; gap: 5px; }
+.danger-facts span { padding: 3px 5px; color: #82887c; background: #f0efe7; font: 7px "DM Mono", monospace; }
+.encounter-notice { margin-top: 8px; border-left: 2px solid #b08d54; padding: 6px 8px; background: #f4f0e4; }
+.encounter-notice strong { color: #665c45; font-size: 9px; }
+.encounter-notice p { margin: 4px 0; color: #7c7565; font-size: 8px; line-height: 1.5; }
+.encounter-notice small, .hiding-place-note { color: #8a806d; font-size: 8px; line-height: 1.5; }
+.hiding-place-note { margin: 7px 0 0; }
+.danger-examples { margin-top: 7px; border-top: 1px solid #e8e7dc; padding-top: 7px; color: #75816f; font-size: 9px; }
+.danger-examples summary { cursor: pointer; }
+.danger-examples pre { overflow-x: auto; margin: 6px 0 0; padding: 8px; color: #dce5d8; background: #26382f; font: 8px/1.5 "DM Mono", monospace; }
 .social-panel { border: 1px solid #d9d8cc; padding: 13px 15px 11px; background: #faf9f2; }
 .social-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .social-heading h3 { margin: 0; color: #3b503d; font-size: 14px; font-weight: 600; }
@@ -126,6 +199,8 @@ button { font: inherit; cursor: pointer; }
 .social-examples p { margin: 7px 0; color: #82887c; line-height: 1.5; }
 .social-examples pre { overflow-x: auto; margin: 6px 0 0; padding: 8px; color: #dce5d8; background: #26382f; font: 8px/1.5 "DM Mono", monospace; }
 .quest-description { margin: 10px 0; color: #757d70; font-size: 10px; line-height: 1.5; }
+.mystery-ending strong { display: block; color: #d7dccb; margin-bottom: 6px; }
+.mystery-epilogue { white-space: pre-line; }
 .quest-next { border-left: 2px solid #b08d54; padding: 5px 8px; background: #f4f0e4; }
 .quest-next span { color: #9a8969; font: 8px "DM Mono", monospace; letter-spacing: .6px; }
 .quest-next p { margin: 3px 0 0; color: #5e6a56; font-size: 10px; }
@@ -287,4 +362,117 @@ button { font: inherit; cursor: pointer; }
   .world-caption { font-size: 8px; }
   .store-examples-grid { grid-template-columns: 1fr; }
   .employment-examples-grid { grid-template-columns: 1fr; }
+}
+
+.game-brand p,
+.header-center,
+.header-divider,
+.character-title > span,
+.overline,
+.location-indicator,
+.world-caption,
+.world-caption span,
+.meter-top,
+.money-status small,
+.inventory-row,
+.inventory-row i,
+.survival-condition span,
+.illness-indicator > span,
+.illness-indicator small,
+.survival-examples,
+.survival-examples p,
+.quest-description,
+.objective-list li,
+.quest-next span,
+.social-heading > span,
+.social-resident,
+.social-resident small,
+.social-score,
+.social-empty,
+.rumor-entry p,
+.rumor-entry span,
+.social-subheading,
+.store-intro,
+.store-table th,
+.store-examples,
+.health-center-status,
+.health-center-table th,
+.employment-status,
+.employment-summary small,
+.world-status,
+.world-status-examples,
+.history-panel > p,
+.history-entry small,
+.archive-inspection,
+.archive-inspection > small,
+.panel-title button,
+.output-header,
+.output-empty,
+.row-count,
+.history-row > span,
+.history-row > i,
+.database-status,
+.database-status span:first-child,
+.resident-chip,
+.resident-names,
+.game-footer,
+.game-footer span:first-child {
+  color: #526052;
+}
+
+.day-chip,
+.world-caption span:last-child,
+.survival-condition strong,
+.illness-indicator strong,
+.inventory-row > span,
+.quest-badge,
+.danger-level,
+.danger-facts span,
+.hiding-place-note,
+.encounter-notice small,
+.social-resident > span,
+.social-score,
+.store-heading > div:last-child small,
+.health-center-heading > div:last-child small,
+.employment-summary small,
+.employment-status,
+.world-status-examples,
+.table-tags span,
+.result-table th,
+.result-table td,
+.history-row button,
+.game-footer span,
+.success-indicator {
+  color: #526052;
+}
+
+.survival-condition.stable strong,
+.illness-indicator.healthy strong,
+.danger-examples,
+.social-examples,
+.employment-rules,
+.employment-stats small,
+.jobs-table th,
+.jobs-table td,
+.health-center-table th,
+.health-center-table td,
+.employment-examples,
+.world-status,
+.world-status-examples,
+.quest-description strong,
+.store-table td,
+.mystery-ending strong,
+.employment-history summary,
+.engine-pill,
+.terminal-hint,
+.editor-tools button {
+  color: #526052;
+}
+
+.editor-label span:last-child {
+  color: #dce5d8;
+}
+
+.execute-button kbd {
+  color: #ffffff;
 }

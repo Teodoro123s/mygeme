@@ -1,12 +1,22 @@
 import { ACTIVE_SAVE_ID, openSaveDatabase } from "./saveDatabase.js";
 import { SAVE_FORMAT_VERSION, validateSave } from "./saveSystem.js";
 
-export const ARCHIVE_FORMAT_VERSION = 2;
+export const ARCHIVE_FORMAT_VERSION = 3;
 
 function assertArchiveId(id) {
   if (typeof id !== "string" || !/^life-[a-zA-Z0-9-]+$/.test(id)) {
     throw new Error("The archived life identifier is invalid.");
   }
+}
+
+function getCharacterId(state) {
+  return state?.life?.id ?? state?.character?.id ?? null;
+}
+
+function hasArchivedCharacter(records, state) {
+  const characterId = getCharacterId(state);
+  return characterId !== null && records.some((record) =>
+    record.characterId === characterId || getCharacterId(record.state) === characterId);
 }
 
 export async function archiveAndStartNewGame(currentState) {
@@ -19,17 +29,30 @@ export async function archiveAndStartNewGame(currentState) {
     activeRequest.onsuccess = () => {
       const activeRecord = activeRequest.result;
       const stateToArchive = activeRecord?.state ?? currentState;
-      historyStore.add({
-        id: `life-${crypto.randomUUID()}`,
-        recordType: "archived-life",
-        archiveVersion: ARCHIVE_FORMAT_VERSION,
-        outcome: "new-life",
-        sourceSaveVersion: activeRecord?.version ?? 1,
-        version: SAVE_FORMAT_VERSION,
-        state: stateToArchive,
-        archivedAt: new Date().toISOString(),
-      });
-      savesStore.delete(ACTIVE_SAVE_ID);
+      const historyRequest = historyStore.getAll();
+      historyRequest.onsuccess = () => {
+        try {
+          if (!hasArchivedCharacter(historyRequest.result, stateToArchive)) {
+            historyStore.add({
+              id: `life-${crypto.randomUUID()}`,
+              characterId: getCharacterId(stateToArchive),
+              recordType: "archived-life",
+              archiveVersion: ARCHIVE_FORMAT_VERSION,
+              outcome: "retirement",
+              sourceSaveVersion: activeRecord?.version ?? SAVE_FORMAT_VERSION,
+              version: SAVE_FORMAT_VERSION,
+              state: stateToArchive,
+              archivedAt: new Date().toISOString(),
+            });
+          }
+          savesStore.delete(ACTIVE_SAVE_ID);
+        } catch {
+          transaction.abort();
+        }
+      };
+      historyRequest.onerror = () => {
+        transaction.abort();
+      };
     };
     activeRequest.onerror = () => {
       transaction.abort();
@@ -60,22 +83,32 @@ export async function archiveDeadLife(deadState) {
     const savesStore = transaction.objectStore("saves");
     const activeRequest = savesStore.get(ACTIVE_SAVE_ID);
     activeRequest.onsuccess = () => {
-      try {
-        historyStore.add({
-          id: `life-${crypto.randomUUID()}`,
-          recordType: "archived-life",
-          archiveVersion: ARCHIVE_FORMAT_VERSION,
-          outcome: "death",
-          deathCause: deadState.survival.deathCause,
-          sourceSaveVersion: activeRequest.result?.version ?? SAVE_FORMAT_VERSION,
-          version: SAVE_FORMAT_VERSION,
-          state: deadState,
-          archivedAt: new Date().toISOString(),
-        });
-        savesStore.delete(ACTIVE_SAVE_ID);
-      } catch {
-        transaction.abort();
-      }
+      const activeRecord = activeRequest.result;
+      const historyRequest = historyStore.getAll();
+      historyRequest.onsuccess = () => {
+        try {
+          if (!hasArchivedCharacter(historyRequest.result, deadState)) {
+            historyStore.add({
+              id: `life-${crypto.randomUUID()}`,
+              characterId: getCharacterId(deadState),
+              recordType: "archived-life",
+              archiveVersion: ARCHIVE_FORMAT_VERSION,
+              outcome: "death",
+              deathCause: deadState.survival.deathCause,
+              sourceSaveVersion: activeRecord?.version ?? SAVE_FORMAT_VERSION,
+              version: SAVE_FORMAT_VERSION,
+              state: deadState,
+              archivedAt: new Date().toISOString(),
+            });
+          }
+          if (getCharacterId(activeRecord?.state) === getCharacterId(deadState)) {
+            savesStore.delete(ACTIVE_SAVE_ID);
+          }
+        } catch {
+          transaction.abort();
+        }
+      };
+      historyRequest.onerror = () => transaction.abort();
     };
     activeRequest.onerror = () => transaction.abort();
     transaction.oncomplete = () => {

@@ -1,6 +1,6 @@
 # SQL Barangay: Life by Query
 
-A browser-based, single-player barangay life simulation. SQL is the gameplay control surface: use the terminal to discover records, travel, talk, choose dialogue, accept a quest, and investigate clues.
+A browser-based, client-side single-player barangay life simulation. SQL is the only gameplay control surface: use the terminal to inspect public records and submit validated actions. The map is visual only; there are no click-to-play or keyboard-movement controls.
 
 ## Run locally
 
@@ -15,11 +15,17 @@ Run the application tests with:
 npm test
 ```
 
-Create a production build with `npm run build`.
+Create a production build with `npm run build` and serve it locally with `npm run preview`.
 
 ## Play
 
 The map is for exploring visually; buildings and residents are not gameplay buttons. Hover over residents for a name and occupation, then use SQL to interact. The editor supports SQL syntax highlighting, query history, example queries, and Ctrl+Enter (Cmd+Enter on macOS).
+
+## Feature overview
+
+Implemented systems include the connected barangay map, scheduled residents and businesses, weather, the introductory quest, fixed-price store and employment loops, survival and treatment, relationships and gossip, nighttime safety, community events, the optional mystery with four endings, optional resident story arcs, seeded life backgrounds, fishing, cooking, errands, IndexedDB saves, death/retirement archives, and fresh-life isolation. Gameplay actions are submitted only through validated SQL; the React panels and Phaser scene display state but do not provide click-to-play controls.
+
+Not implemented by design: multiplayer, online accounts or leaderboards, dynamic pricing, AI-generated content, combat, complex crafting/farming, selectable save slots, or restoring an archived life as active.
 
 ## Dynamic world
 
@@ -91,7 +97,7 @@ INSERT INTO player_actions (action_type, target_id)
 VALUES ('ACCEPT_QUEST', 1);
 ```
 
-Other supported action types are `DIALOGUE`, `INVESTIGATE`, `BUY_ITEM`, and `SELL_ITEM`. Store purchases and sales accept one item per action, and require the player to be at location 2:
+Store purchases and sales accept one item per action, and require the player to be at location 2:
 
 ```sql
 SELECT product_id, product_name, price, stock
@@ -114,6 +120,77 @@ VALUES ('SELL_ITEM', 1);
 ```
 
 Aling Maria's five products have fixed whole-peso prices. She buys back store products at 50% of their listed price, rounded down to the nearest peso. A successful sale returns stock to the store. Product prices, transaction histories, and the underlying inventory and money tables remain protected; the public `shop_inventory` and `inventory` tables are read-only projections. Failed or out-of-store transactions do not change game state. The store panel is informational, and SQL remains the only way to trade.
+
+## Fishing, cooking, and errands
+
+The public activity tables show only currently discoverable information:
+
+```sql
+SELECT spot_id, location_name, is_available, reason
+FROM available_fishing_spots;
+```
+
+```sql
+SELECT recipe_id, recipe_name, ingredients, output_name, hunger_restore,
+       location_ids, duration_minutes, energy_cost
+FROM available_recipes;
+```
+
+```sql
+SELECT errand_id, title, giver_name, receiver_name, required_item,
+       delivery_location, reward_pesos
+FROM available_errands;
+```
+
+Fish at the Riverside (`location_id = 11`) during the listed daylight and weather conditions. Each attempt costs time and energy, is limited per day, records its outcome, and uses the current life seed for a reproducible catch result:
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('FISH', 11);
+```
+
+Cook at Player's House (`1`) or the Carinderia (`7`), using a `recipe_id` from `available_recipes` as the action target. Recipes are Cooked Fish (1 Fresh Fish), Rice Meal (1 Rice), and Fish and Rice Meal (1 of each). Cooking consumes the listed ingredients only when the protected transaction succeeds; resulting food can be eaten with `EAT_ITEM`.
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('COOK', 1);
+```
+
+Errands are optional and discovered by asking Maria or Isko about their delivery offer through the matching `dialogue_options` entry. Accept at the giver's location, then deliver to the named resident at the required location. Both residents must be present and available; the requested item is consumed and the modest reward is granted once:
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('ACCEPT_ERRAND', 1);
+```
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('COMPLETE_ERRAND', 1);
+```
+
+Activity histories and inventory changes are part of the current life save and are kept in archived lives. New lives start with independent activity and inventory state.
+
+## Supported action reference
+
+Every action uses the same validated statement shape; target IDs must come from the corresponding public query results and must meet current location, schedule, item, time, and resource requirements:
+
+```sql
+INSERT INTO player_actions (action_type, target_id)
+VALUES ('ACTION_TYPE', 1);
+```
+
+Implemented action types:
+
+- World and original quest: `TRAVEL`, `TALK`, `DIALOGUE`, `ACCEPT_QUEST`, `INVESTIGATE`.
+- Store, job, and survival: `BUY_ITEM`, `SELL_ITEM`, `ACCEPT_JOB`, `WORK`, `LEAVE_JOB`, `EAT_ITEM` (optional `quantity`), `SLEEP`, `MEDICAL_TREATMENT`.
+- Activities: `FISH`, `COOK`, `ACCEPT_ERRAND`, `COMPLETE_ERRAND`.
+- Gossip and relationships: `LISTEN_GOSSIP`, `ASK_ABOUT`, `VERIFY_RUMOR`, `INVESTIGATE_GOSSIP`.
+- Community events and safety: `JOIN_EVENT`, `PARTICIPATE_ACTIVITY`, `LEAVE_EVENT`, `HIDE`, `STOP_HIDING`.
+- Mystery: `START_MYSTERY`, `EXAMINE_EVIDENCE`, `CONNECT_EVIDENCE`, `MAKE_DECISION`, `COMPLETE_OBJECTIVE`, `REVEAL_STORY`, `REPAIR_TRUST`, `CHOOSE_ENDING`, `VIEW_EPILOGUE`.
+- Optional character stories: `START_CHARACTER_STORY`, `COMPLETE_CHARACTER_STORY_OBJECTIVE`, `INVESTIGATE_CHARACTER_STORY_EVIDENCE`, `EXAMINE_CHARACTER_STORY_EVIDENCE`, `MAKE_CHARACTER_STORY_DECISION`, `COMPLETE_CHARACTER_STORY`, `ABANDON_CHARACTER_STORY`.
+- Life setup: `CHOOSE_BACKGROUND`.
+
+`SELECT` is read-only and uses a separate public SQLite projection. Do not query or attempt to modify protected state tables. Invalid action requests return a gameplay error and do not intentionally consume time or resources.
 
 ## Employment and income
 
@@ -143,6 +220,12 @@ VALUES ('LEAVE_JOB', 1);
 ```
 
 The four initial roles are Market Helper (Public Market, ₱120), Carinderia Assistant (Carinderia, ₱100), Farm Worker (Rice Farm, ₱150), and Tricycle Assistant (Transport Terminal, ₱100). One work action completes a 120-minute session, costs 20 energy, advances hunger with time, and pays the fixed wage once. Sessions must start and finish within the 6:00 AM–6:00 PM shift, require at least 20 energy, and are limited to four per day. Only one job may be active at a time; leaving preserves employment and work history. The `available_jobs` table is informational and read-only; wages, requirements, contracts, sessions, and payments are stored in protected tables.
+
+## Balance and difficulty
+
+Important tunable values live in [`src/database/balanceConfig.js`](./src/database/balanceConfig.js), rather than being duplicated across the action processor and UI. Current starting resources are 100 health, 100 energy, no hunger, and ₱500. Hunger rises by 6 per in-game hour; severe hunger and exhaustion cause gradual, clock-based damage rather than random damage. Jobs pay ₱100–₱150 per two-hour session, with a 20-energy cost and a four-session daily cap. Basic food costs ₱12–₱55 and restores 24–55 hunger. A medical visit costs ₱55 and can restore 30 health and 35 energy.
+
+Fishing takes 30 minutes and 8 energy, with a three-attempt daily cap; outcomes are reproducible from the current life seed and attempt/day. Errands cost time and a requested item; their ₱15 and ₱18 rewards cover the current ₱12 bread and ₱15 water costs with a ₱3 margin, plus a small relationship improvement. These are fixed prototype values, not dynamic prices. Health can recover through sleep or treatment, and zero health results only from the stated survival/activity consequences.
 
 ## Survival, food, and sleep
 
@@ -220,7 +303,7 @@ The barangay has fifteen connected locations: Player's House (`1`), Sari-Sari St
 
 ## Discovery and query limits
 
-The public query database is a trusted projection, not a copy of the protected game database. At a fresh start, it contains the world map, connections, quest summary, a single safe `player_status` row (health, hunger, energy, money, location, day, time, weather, and current illness), the current `world_clock`, current `weather_status` and `weather_activity_status`, current resident locations and activity in `resident_status`, current operating status in `business_status`, the store catalog and stock, the player's item quantities, read-only `available_jobs` and `available_treatments` boards, and the configured `rest_locations`. The detailed `residents` table remains scoped to the current location; `resident_status` exposes only public identities and current presence, not future schedules, private dialogue, or story secrets. Dialogue choices require an active conversation and quest prerequisites; objectives are revealed progressively after quest acceptance; clues appear only after reaching their discovery point; `conversation_history` contains only conversations the player has already had.
+The public query database is a trusted projection, not a copy of the protected game database. It includes the world map and connections, progressive quest and mystery data, a safe `player_status` row, current clock/weather/resident/business projections, store and inventory projections, read-only jobs/treatment/rest boards, and life/activity projections such as `available_fishing_spots`, `available_recipes`, `available_errands`, and the player's own activity histories. Hidden errands, future schedules, private dialogue, and undiscovered story information are withheld. The detailed `residents` table is scoped to the current location; `resident_status` exposes only public identities and current presence. Dialogue choices require the relevant conversation and prerequisites; objectives and clues are revealed progressively; `conversation_history` contains only conversations already heard.
 
 Player SQL is read-only and limited to one statement, 2,048 characters, 128 AST nodes / 12 levels of nesting, 20 result columns, 200 rows, and 64 KiB of returned data. Recursive CTEs and unapproved SQL functions are rejected. The only state-changing statement is the validated `player_actions` form. SQL parsing, validation, and SQLite execution run in a Web Worker; a 1.5-second execution deadline terminates the worker, and the next query recreates it from the last acknowledged game state. Worker initialization has a separate 15-second deadline. These limits protect normal gameplay execution, not a hostile owner of the browser.
 
@@ -234,22 +317,26 @@ This is a client-only single-player prototype, not a tamper-proof service: a use
 
 ## Save data
 
-The active life is automatically saved in IndexedDB after successful state changes. Save format version 6 records survival timers, illness and duration, food consumption quantities, sleep and treatment histories, store stock and transactions, employment history, work sessions, wages, money, and inventory; valid version 1–5 saves are migrated without losing existing progress. Save records carry a format version; damaged or newer unsupported records are preserved and not overwritten. Continue Game is automatic on reload. **Save** writes immediately; **New Life** archives the current life and starts over. Archives use format version 2; legacy archives remain readable, and new archives retain illness and treatment history in their saved state. Death archives include the final character record and cause. The history panel inspects archived status and completed objectives without loading that state into the active character. Deletion requires confirmation. Restoring an archived life and selectable save slots are not implemented.
+The active life is automatically saved in IndexedDB after successful state changes. Save format version 16 includes survival, activity, relationship, mystery, optional story, employment, event, inventory, and transaction histories; supported older saves are migrated. Save records carry a format version; damaged or newer unsupported records are preserved and not overwritten. Continue Game is automatic on reload. **Save** writes immediately; **New Life** archives the current life and starts over. Archives use format version 3 and preserve completed lives as read-only history, including activity records. Death archives include the final character record and cause. The history panel inspects archived status and completed objectives without loading that state into the active character. Deletion requires confirmation. Restoring an archived life and selectable save slots are not implemented.
 
-## Phase 1.6 performance results
+## Release status and performance
 
-The production entry is 238.33 kB minified (79.20 kB gzip), with 15.05 kB of CSS. The previous build emitted 2,191.30 kB and 2,618.60 kB JavaScript chunks (4,809.90 kB total); the optimized build keeps the application entry small and defers the larger systems. The total new JavaScript is 4,871.22 kB because the worker and lazy chunks add a small amount of wrapper/shared code; this phase optimizes initial loading and UI responsiveness rather than claiming a reduction in total downloaded code.
+The current production build was measured with Vite 6.4.6. A prior build measured during this audit had 5,250,896 bytes of JavaScript assets; the current build has 2,866,096 bytes, a 45.4% reduction in total emitted JavaScript. The key change is using the dependency's SQLite-only parser build rather than bundling its general-dialect parser.
 
-| Production chunk | Minified size | Loading boundary |
-|---|---:|---|
-| Application entry | 238.33 kB | Initial page |
-| SQL worker runtime | 84.32 kB | First SQL query |
-| SQL parser dependency | 2,618.54 kB | Worker initialization |
-| Phaser world | 1,488.14 kB | After initial render |
-| CodeMirror editor | 441.89 kB | First editor focus |
-| sql.js WASM | 688.28 kB | Worker initialization |
+| Production asset | Current minified bytes | Prior measured bytes | Loading boundary |
+|---|---:|---:|---|
+| Application entry | 394,544 | 390,021 | Initial page |
+| SQLite parser | 224,808 | 2,618,543 | SQL Worker initialization |
+| SQL Worker | 306,125 | 301,713 | First SQL query |
+| Phaser world scene | 1,498,727 | 1,498,727 | Dynamically imported after React mounts |
+| CodeMirror editor | 441,892 | 441,892 | First editor focus |
+| sql.js WASM | 688,280 | 688,280 | SQL Worker initialization |
 
-The parser and Phaser chunks remain above Vite's 500 kB warning threshold. The SQL worker deadline was verified in a browser with a deliberately blocked Worker: the request timed out, the Worker was terminated, and a replacement Worker successfully handled the next request. This verifies the termination/recovery path, not a benchmark of an unusually expensive permitted SQLite query. Browser timer throttling can delay when a deadline callback runs in a background tab.
+The parser asset is 91.4% smaller. The initial browser run transferred about 466,081 bytes of JavaScript (entry plus Phaser) versus 464,988 bytes in the earlier run, so initial page transfer has not improved; the Phaser world still loads immediately after the React mount because the world panel is present on the opening screen. One fresh-life first-query smoke run completed in about 1.1 seconds; an earlier run was about 3.1 seconds, but these browser measurements were not controlled benchmarks. Vite still warns that the 1.50 MB minified Phaser scene exceeds its 500 kB chunk threshold.
+
+The SQL editor remains lazy-loaded on focus and SQL parsing/execution stays in a Worker. Automated tests cover worker timeout and replacement; browser smoke covered fresh start, SQL exploration, an NPC conversation, quest acceptance, store purchase, eating, cooking, refresh recovery, archive creation, and fresh-life inventory isolation. The browser smoke did not complete every mystery ending or the full employment/event/death journey; those systems are exercised by automated tests, not by a complete end-to-end browser suite.
+
+The project is a client-side prototype, not a production-secure service. Browser developer tools can modify local JavaScript and IndexedDB; the SQL validation boundary only constrains ordinary in-game SQL. Chromium-based local browser smoke was run; there is no automated cross-browser compatibility or full accessibility test suite. Modern browser support requires ES modules, Web Workers, WebAssembly, and IndexedDB.
 
 ## Project structure
 
@@ -260,6 +347,13 @@ The parser and Phaser chunks remain above Vite's 500 kB warning threshold. The S
 - `src/database/sqlWorker.js` — worker-owned databases and SQL request handling.
 - `src/database/queryEngine.js` — parsed SQL policy and query execution.
 - `src/database/gameState.js` — initial state without database dependencies.
+- `src/database/balanceConfig.js` — centralized starting, economy, survival, activity, and action-time tuning.
+- `src/database/activitySystem.js` — fishing, recipes, and optional errands.
+- `src/database/communityEventSystem.js` — scheduled community event rules.
+- `src/database/dangerSystem.js` — location risk, hiding, and night encounters.
+- `src/database/mysterySystem.js` and `src/database/mysteryEndingSystem.js` — optional investigation and endings.
+- `src/database/characterStorySystem.js` — optional resident story arcs.
+- `src/database/legacySystem.js` and `src/database/lifeSystem.js` — life setup and archive projections.
 - `src/database/shopData.js` — fixed store catalog, prices, and initial stock.
 - `src/database/jobData.js` — fixed job catalog, wages, and work-session rules.
 - `src/database/foodData.js` — food nutrition values.

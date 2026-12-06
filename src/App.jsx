@@ -20,15 +20,34 @@ import { locations, residents } from "./database/worldData.js";
 import { createInitialGameState } from "./database/gameState.js";
 import { shopProducts } from "./database/shopData.js";
 import { medicalTreatments } from "./database/medicalData.js";
-import { getSurvivalStatus } from "./database/survivalSystem.js";
+import {
+  getSleepLocation,
+  getSurvivalStatus,
+  SURVIVAL_RULES,
+} from "./database/survivalSystem.js";
 import { getBusinessStatus } from "./database/businessData.js";
 import { getResidentWorldStatus } from "./database/npcScheduleData.js";
 import { getWorldPeriodLabel } from "./database/worldTime.js";
 import { getWeatherById } from "./database/weatherSystem.js";
 import { GOSSIP_CATALOG } from "./database/socialData.js";
 import {
+  DANGER_ENCOUNTER_DURATION_MINUTES,
+  DANGER_EXPOSURE_ENERGY_COST,
+  getDangerStatus,
+  getLocationSafety,
+  NIGHT_ENCOUNTERS,
+} from "./database/dangerSystem.js";
+import {
+  getMysteryObjectivesProjection,
+  getMysteryRevelation,
+} from "./database/mysterySystem.js";
+import { getMysteryEndingDefinition } from "./database/mysteryEndingSystem.js";
+import { getCharacterStoryProjection } from "./database/characterStorySystem.js";
+import {
   jobs,
   MAX_WORK_SESSIONS_PER_DAY,
+  WORKDAY_END_MINUTES,
+  WORKDAY_START_MINUTES,
   WORK_ENERGY_COST,
   WORK_SESSION_MINUTES,
 } from "./database/jobData.js";
@@ -49,8 +68,10 @@ import {
   getArchivedLife,
   listArchivedLives,
 } from "./systems/archiveSystem.js";
+import { getArchivedLifeSummary } from "./database/legacySystem.js";
+import { getLifeBackground, getLifeOpportunity, LIFE_BACKGROUNDS } from "./database/lifeSystem.js";
 
-const initialQuery = "SELECT name, location_type, description\nFROM locations;";
+const initialQuery = "SELECT * FROM current_life;";
 const weatherIcons = {
   SUNNY: Sun,
   CLOUDY: CloudSun,
@@ -66,7 +87,7 @@ function formatTime(minutes) {
 
 function objectiveState(quest) {
   if (quest.status === "available") return "Talk to Aling Maria at the Sari-Sari Store.";
-  if (quest.status === "completed") return "The package was delivered to Ana. Barangay mystery solved.";
+  if (quest.status === "completed") return "The package was delivered to Ana.";
   return quest.objectives.find((objective) => !objective.complete)?.description ?? "Follow the clues.";
 }
 
@@ -98,11 +119,22 @@ export default function App() {
   const [sqlEditorError, setSqlEditorError] = useState("");
   const [worldError, setWorldError] = useState("");
   const currentLocation = locations.find((location) => location.id === gameState.character.locationId);
+  const currentBackground = getLifeBackground(gameState.life.backgroundId);
+  const lifeOpportunity = getLifeOpportunity(gameState);
   const localResidents = residents.filter((person) =>
-    getResidentWorldStatus(person.id, gameState.minutes).locationId === gameState.character.locationId);
+    getResidentWorldStatus(person.id, gameState.minutes, gameState).locationId === gameState.character.locationId);
   const survivalStatus = getSurvivalStatus(gameState.character, gameState.illness);
   const weather = getWeatherById(gameState.weather);
   const WeatherIcon = weatherIcons[weather?.id] ?? CloudSun;
+  const danger = getDangerStatus(
+    gameState.character.locationId,
+    gameState.minutes,
+    gameState.weather,
+    gameState.safety.isHiding,
+  );
+  const currentSafety = getLocationSafety(gameState.character.locationId);
+  const mysteryObjectives = getMysteryObjectivesProjection(gameState);
+  const characterStories = getCharacterStoryProjection(gameState);
 
   locationIdRef.current = gameState.character.locationId;
   gameStateRef.current = gameState;
@@ -357,6 +389,7 @@ export default function App() {
       await deleteArchivedLife(life.id, true);
       setArchivedLives(await listArchivedLives());
       setSelectedArchive((selected) => selected?.id === life.id ? null : selected);
+      terminateSqlWorker();
     } catch (caught) {
       setSaveError(caught instanceof Error ? caught.message : "Could not delete the archived life.");
     }
@@ -393,7 +426,7 @@ export default function App() {
           {archivedLives.length ? archivedLives.map((life) => (
             <div className="history-entry" key={life.id}>
               <button type="button" onClick={() => inspectArchivedLife(life.id)}>
-                {life.state?.character?.name ?? "Unknown life"} · Day {life.state?.day ?? "?"}
+                {life.state?.character?.name ?? "Unknown life"} · {getLifeBackground(life.state?.life?.backgroundId)?.name ?? "Legacy life"} · Day {life.state?.day ?? "?"}
               </button>
               <div className="history-entry-actions">
                 <small>Archived {new Date(life.archivedAt).toLocaleString()}</small>
@@ -407,12 +440,25 @@ export default function App() {
                 <strong>{selectedArchive.state?.character?.name ?? "Unknown life"}</strong>
                 <button type="button" onClick={() => setSelectedArchive(null)}>Close</button>
               </div>
+              {(() => {
+                const summary = getArchivedLifeSummary(selectedArchive);
+                return (
+                  <>
+                    <p>Character ID: {summary.characterId}</p>
+                    <p>Background: {summary.backgroundName} · {summary.outcome} · {summary.daysLived} in-game days</p>
+                    <p>Earned ₱{summary.moneyEarned} · {summary.workSessions} work sessions · {summary.questsCompleted} quests · {summary.eventsAttended} community events</p>
+                    {summary.endingTitle && <p>Mystery ending: {summary.endingTitle}</p>}
+                    <p>{summary.majorDiscoveries} major discoveries · {summary.importantDecisions} important decisions</p>
+                  </>
+                );
+              })()}
               <p>Day {selectedArchive.state?.day ?? "?"} · {locations.find((location) => location.id === selectedArchive.state?.character?.locationId)?.name ?? "Unknown location"}</p>
               <p>Weather: {getWeatherById(selectedArchive.state?.weather)?.displayName ?? selectedArchive.state?.weather ?? "Unknown"}</p>
               <p>Money: ₱{selectedArchive.state?.character?.money ?? "?"} · Quest: {selectedArchive.state?.quest?.status ?? "unknown"}</p>
               {selectedArchive.outcome === "death" && (
                 <p>Life ended from {selectedArchive.deathCause ?? "unknown causes"} · Final health {selectedArchive.state?.character?.health ?? "?"}/100</p>
               )}
+              {selectedArchive.outcome === "retirement" && <p>This character retired voluntarily; the life was not recorded as a death.</p>}
               {selectedArchive.state?.character && (
                 <p>Final needs: hunger {selectedArchive.state.character.hunger}/100 · energy {selectedArchive.state.character.energy}/100</p>
               )}
@@ -421,6 +467,31 @@ export default function App() {
               )}
               <p>Treatments received: {selectedArchive.state?.treatmentHistory?.length ?? 0}</p>
               <p>Social records: {selectedArchive.state?.relationships?.filter((entry) => entry.score > 0).length ?? 0} relationships developed · {selectedArchive.state?.gossipDiscoveries?.length ?? 0} rumors heard</p>
+              <p>Activities: {selectedArchive.state?.fishingHistory?.length ?? 0} fishing attempts · {selectedArchive.state?.cookingHistory?.length ?? 0} meals cooked · {selectedArchive.state?.errands?.filter((entry) => entry.status === "COMPLETED").length ?? 0} errands completed</p>
+              {(selectedArchive.state?.fishingHistory ?? []).length > 0 && (
+                <details>
+                  <summary>Archived fishing history</summary>
+                  <ol>{selectedArchive.state.fishingHistory.map((entry) => (
+                    <li key={entry.id}>Day {entry.startDay}: {entry.outcome.toLowerCase().replace("_", " ")}</li>
+                  ))}</ol>
+                </details>
+              )}
+              {(selectedArchive.state?.cookingHistory ?? []).length > 0 && (
+                <details>
+                  <summary>Archived cooking history</summary>
+                  <ol>{selectedArchive.state.cookingHistory.map((entry) => (
+                    <li key={entry.id}>Day {entry.day}: {entry.outputName}</li>
+                  ))}</ol>
+                </details>
+              )}
+              {(selectedArchive.state?.errands ?? []).some((entry) => entry.history.length > 0) && (
+                <details>
+                  <summary>Archived errand history</summary>
+                  <ol>{selectedArchive.state.errands.flatMap((record) => record.history.map((entry) => (
+                    <li key={`${record.errandId}-${entry.id}`}>Day {entry.day}: Errand {record.errandId} {entry.event.toLowerCase()}</li>
+                  )))}</ol>
+                </details>
+              )}
               {(selectedArchive.state?.inventory ?? []).length > 0 && (
                 <p>Inventory: {selectedArchive.state.inventory.map((item) => `${item.item_name} × ${item.quantity}`).join(", ")}</p>
               )}
@@ -431,6 +502,7 @@ export default function App() {
               </ul>
               <small>Read-only archive · format {selectedArchive.archiveVersion ?? "legacy"}</small>
             </section>
+
           )}
         </section>
       )}
@@ -446,7 +518,12 @@ export default function App() {
           </div>
           <div className="world-frame">
             {worldError && <p className="world-error" role="alert">{worldError}</p>}
-            <div ref={mountRef} className="phaser-mount" />
+            <div
+              ref={mountRef}
+              className="phaser-mount"
+              role="img"
+              aria-label="Interactive isometric map of Purok San Isidro"
+            />
           </div>
           <div className="world-caption">
             <span>Hover over a neighbor to learn who they are.</span>
@@ -485,7 +562,10 @@ export default function App() {
             </div>
             <details className="survival-examples">
               <summary>Food and sleep · SQL actions</summary>
-              <p>Eating quantity is optional and capped at 10 per action. Sleep is available at approved rest locations; home is free and the Boarding House costs ₱30.</p>
+              <p>
+                Eating quantity is optional and capped at 10 per action. Sleep lasts {SURVIVAL_RULES.sleepDurationMinutes / 60} in-game hours.
+                Home is free; the Boarding House costs ₱{getSleepLocation(15).costPesos}.
+              </p>
               <pre>{`SELECT product_id, product_name, hunger_restore
 FROM food_items;`}</pre>
               <pre>{`INSERT INTO player_actions (action_type, target_id, quantity)
@@ -497,10 +577,55 @@ VALUES ('SLEEP', 1);`}</pre>
               <pre>{`INSERT INTO player_actions (action_type, target_id)
 VALUES ('SLEEP', 15);`}</pre>
             </details>
+            <details className="survival-examples">
+              <summary>Fishing, cooking, and errands · SQL actions</summary>
+              <p>Fish at Riverside 11 in daylight during sunny or cloudy weather. Cook at home 1 or at the Carinderia 7 during its operating hours. Errands are optional and discovered through resident dialogue.</p>
+              <pre>{`SELECT spot_id, is_available, reason
+FROM available_fishing_spots;`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('FISH', 11);`}</pre>
+              <pre>{`SELECT recipe_id, recipe_name, ingredients, output_name,
+       food_id, hunger_restore, location_ids
+FROM available_recipes;`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('COOK', 1);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('EAT_ITEM', 6);`}</pre>
+              <p>To discover errands, talk to Maria at the store or Mang Isko at the Carinderia, then inspect the currently available dialogue_options and choose the matching DIALOGUE action.</p>
+              <pre>{`SELECT id, prompt
+FROM dialogue_options;`}</pre>
+              <pre>{`SELECT * FROM available_errands;`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('ACCEPT_ERRAND', 1);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('COMPLETE_ERRAND', 1);`}</pre>
+              <p>Replace target IDs with currently listed rows. Deliveries require the requested item and the recipient's availability.</p>
+            </details>
           </section>
         </section>
 
         <aside className="right-rail">
+          <section className="quest-panel">
+            <div className="quest-heading">
+              <div><div className="overline">CURRENT LIFE</div><h3>{currentBackground?.name ?? "Unknown background"}</h3></div>
+            </div>
+            <p className="quest-description">Character ID: {gameState.life.id}</p>
+            <p className="quest-description">Seed: {gameState.life.seed} · Community focus: {lifeOpportunity.event.name}</p>
+            <p className="quest-description">
+              {gameState.life.backgroundSelectionOpen
+                ? "Choose an optional background before your first gameplay action, or keep New Resident by acting first. Background choices do not change starting resources or main-story facts."
+                : `Starting contact: ${lifeOpportunity.resident.name} at ${lifeOpportunity.location.name}. The selected background is fixed for this life.`}
+            </p>
+            {gameState.life.backgroundSelectionOpen && LIFE_BACKGROUNDS.map((background) => (
+              <div className="quest-description" key={background.id}>
+                <strong>{background.name}</strong>
+                <p>{background.description}</p>
+                <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('CHOOSE_BACKGROUND', ${background.id});`}</pre>
+              </div>
+            ))}
+          </section>
+
           <section className="quest-panel">
             <div className="quest-heading">
               <div className="quest-spark"><Sparkles size={17} /></div>
@@ -525,6 +650,148 @@ VALUES ('SLEEP', 15);`}</pre>
               ))}
             </ol>
           </section>
+
+          <section className="quest-panel mystery-panel">
+            <div className="quest-heading">
+              <div><div className="overline">OPTIONAL INVESTIGATION</div><h3>The Barangay That Forgot</h3></div>
+              <span className={`quest-badge ${gameState.mystery.status.toLowerCase()}`}>
+                {gameState.mystery.status}
+              </span>
+            </div>
+            {mysteryObjectives.length > 0 ? (
+              <ol className="objective-list">
+                {mysteryObjectives.map((objective) => (
+                  <li className={objective.isComplete ? "complete" : ""} key={objective.id}>
+                    <span>{objective.isComplete ? "✓" : objective.optional ? "OPTIONAL" : "•"}</span>
+                    {objective.description}
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="quest-description">A discrepancy in an old public record can be investigated through SQL when you choose.</p>
+            )}
+            {gameState.mystery.outcome && (
+              <p className="quest-description">Outcome: {gameState.mystery.outcome.replaceAll("_", " ").toLowerCase()}.</p>
+            )}
+            {gameState.mystery.revelations.map((record) => {
+              const revelation = getMysteryRevelation(record.revelationId);
+              return (
+                <div className="quest-description" key={record.revelationId}>
+                  <strong>{revelation.title}</strong>
+                  <p>{revelation.description}</p>
+                  {record.interpretation && <p>{record.interpretation}</p>}
+                </div>
+              );
+            })}
+            {gameState.mystery.ending.status === "AVAILABLE" && (
+              <p className="quest-description">
+                Final decisions, when supported by your discoveries, are listed in available_mystery_endings. Choosing an ending does not stop daily gameplay.
+              </p>
+            )}
+            {["REACHED", "VIEWED"].includes(gameState.mystery.ending.status) && (() => {
+              const ending = getMysteryEndingDefinition(gameState.mystery.ending.endingId);
+              return (
+                <div className="quest-description mystery-ending">
+                  <strong>{ending.title}</strong>
+                  <span className="quest-badge">{gameState.mystery.ending.status}</span>
+                  <p>{ending.description}</p>
+                  {gameState.mystery.ending.status === "REACHED"
+                    ? <p>Use the SQL action VIEW_EPILOGUE to read your journey-specific epilogue. Optional investigations and sandbox activities remain available.</p>
+                    : <p className="mystery-epilogue">{gameState.mystery.ending.epilogueText}</p>}
+                </div>
+              );
+            })()}
+          </section>
+
+          <section className="quest-panel character-story-panel">
+            <div className="quest-heading">
+              <div><div className="overline">OPTIONAL CHARACTER STORIES</div><h3>Residents' own paths</h3></div>
+            </div>
+            <p className="quest-description">
+              Personal stories are discovered through gossip and investigation. They do not block the main mystery, and you can leave any active story unfinished.
+            </p>
+            {characterStories.arcs.map((arc) => (
+              <div className="quest-description" key={arc.arcId}>
+                <strong>{arc.title}</strong>
+                <span className="quest-badge">{arc.status}</span>
+                <p>{arc.status === "AVAILABLE"
+                  ? characterStories.availableArcs.find((entry) => entry.id === arc.arcId)?.lead
+                  : arc.description}</p>
+                {arc.status === "AVAILABLE" && (
+                  <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('START_CHARACTER_STORY', ${arc.arcId});`}</pre>
+                )}
+              </div>
+            ))}
+            {characterStories.arcs
+              .filter((arc) => ["ACTIVE", "COMPLETED"].includes(arc.status))
+              .map((arc) => (
+                <ol className="objective-list" key={`objectives-${arc.arcId}`}>
+                  {characterStories.objectives
+                    .filter((objective) => objective.arcId === arc.arcId)
+                    .map((objective) => (
+                      <li className={objective.status === "COMPLETED" ? "complete" : ""} key={objective.objectiveId}>
+                        <span>{objective.status === "COMPLETED" ? "✓" : objective.optional ? "OPTIONAL" : "•"}</span>
+                        {objective.description}
+                      </li>
+                    ))}
+                </ol>
+              ))}
+            {characterStories.availableObjectives.map((objective) => (
+              <div className="quest-description" key={`next-${objective.id}`}>
+                <p>{objective.description}</p>
+                <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('COMPLETE_CHARACTER_STORY_OBJECTIVE', ${objective.id});`}</pre>
+              </div>
+            ))}
+            {characterStories.availableEvidence.length > 0 && (
+              <div className="quest-description">
+                <strong>Current investigation leads</strong>
+                {characterStories.availableEvidence.map((evidence) => (
+                  <div key={evidence.id}>
+                    <p>{evidence.lead}</p>
+                    <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('INVESTIGATE_CHARACTER_STORY_EVIDENCE', ${evidence.id});`}</pre>
+                  </div>
+                ))}
+              </div>
+            )}
+            {characterStories.availableEvidenceExaminations.map((evidence) => (
+              <div className="quest-description" key={`examine-${evidence.evidenceId}`}>
+                <p>Examine the discovered story evidence to understand it.</p>
+                <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('EXAMINE_CHARACTER_STORY_EVIDENCE', ${evidence.evidenceId});`}</pre>
+              </div>
+            ))}
+            {characterStories.availableDecisions.map((decision) => (
+              <div className="quest-description" key={decision.id}>
+                <strong>{decision.label}</strong>
+                <p>{decision.context}</p>
+                <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('MAKE_CHARACTER_STORY_DECISION', ${decision.id});`}</pre>
+              </div>
+            ))}
+            {characterStories.availableCompletions.map(({ arcId }) => (
+              <pre key={`complete-${arcId}`}>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('COMPLETE_CHARACTER_STORY', ${arcId});`}</pre>
+            ))}
+            {characterStories.arcs
+              .filter((arc) => arc.status === "ACTIVE")
+              .map((arc) => (
+<pre key={`abandon-${arc.arcId}`}>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('ABANDON_CHARACTER_STORY', ${arc.arcId});`}</pre>
+              ))}
+            {characterStories.arcs.length === 0 && (
+              <p className="quest-description">Listen to residents' gossip to discover personal stories. Hidden story details are not shown here or in public SQL.</p>
+            )}
+          </section>
+
+          <DangerPanel
+            danger={danger}
+            locationSafety={currentSafety}
+            safetyState={gameState.safety}
+            weatherId={gameState.weather}
+          />
 
           <SocialPanel
             relationships={gameState.relationships}
@@ -572,22 +839,158 @@ VALUES ('SLEEP', 15);`}</pre>
             </div>
             <p className="terminal-hint">Read public records or submit a validated action. SQL is the only way to play.</p>
             <div className="table-tags">
-              {["locations", "residents", "resident_status", "world_clock", "weather_status", "weather_activity_status", "business_status", "dialogue_options", "my_relationships", "available_gossip", "my_gossip", "clues", "quests", "quest_objectives", "player_status", "conversation_history", "shop_inventory", "inventory", "available_jobs", "food_items", "available_treatments", "rest_locations"].map((name) => <span key={name}>{name}</span>)}
+              {["locations", "residents", "resident_status", "world_clock", "weather_status", "weather_activity_status", "business_status", "location_safety", "available_hiding_places", "encounter_status", "encounter_history", "community_events", "community_event_activities", "community_event_roster", "my_event_history", "dialogue_options", "my_relationships", "available_gossip", "my_gossip", "clues", "quests", "quest_objectives", "mystery_status", "mystery_objectives", "my_mystery_evidence", "available_mystery_leads", "available_mystery_revelation_leads", "my_mystery_revelations", "my_mystery_consequences", "available_mystery_trust_actions", "available_mystery_connections", "available_mystery_decisions", "my_mystery_decisions", "available_mystery_endings", "my_mystery_ending", "available_mystery_epilogue", "my_mystery_epilogue", "available_character_arcs", "my_character_arcs", "my_character_arc_objectives", "available_character_arc_objectives", "my_character_arc_evidence", "available_character_arc_evidence", "available_character_arc_decisions", "my_character_arc_history", "available_fishing_spots", "my_fishing_history", "available_recipes", "my_cooking_history", "available_errands", "my_errand_history", "player_status", "conversation_history", "shop_inventory", "inventory", "available_jobs", "food_items", "available_treatments", "rest_locations", "life_backgrounds", "available_life_backgrounds", "current_life", "life_opportunities", "my_life_statistics", "my_archived_lives", "my_archived_life_decisions", "lifetime_statistics"].map((name) => <span key={name}>{name}</span>)}
             </div>
             <details className="world-status-examples">
               <summary>World status · public SQL</summary>
+              <h4>Life background and legacy · read-only history</h4>
+              <pre>{`SELECT * FROM current_life;`}</pre>
+              <pre>{`SELECT opportunity_type, title, description, location_name
+FROM life_opportunities;`}</pre>
+              <pre>{`SELECT * FROM my_life_statistics;`}</pre>
+              <pre>{`SELECT * FROM my_archived_lives
+ORDER BY archived_at DESC;`}</pre>
+              <pre>{`SELECT * FROM lifetime_statistics;`}</pre>
+              <p>Archived records and lifetime totals are projections only. They cannot be restored or changed through SQL.</p>
               <pre>{`SELECT day, time_text, period FROM world_clock;`}</pre>
               <pre>{`SELECT weather_id, display_name, description, next_change_day, next_change_minutes
 FROM weather_status;`}</pre>
               <pre>{`SELECT action_type, location_name, activity, weather_available, reason
 FROM weather_activity_status
 ORDER BY location_id;`}</pre>
-              <pre>{`SELECT resident_id, name, location_name, activity, is_available
+              <pre>{`SELECT resident_id, name, location_name, activity,
+       environmental_state, is_available, is_activity_available,
+       is_sheltering, community_event
 FROM resident_status
 ORDER BY resident_id;`}</pre>
               <pre>{`SELECT business_name, operating_hours, status
 FROM business_status
 ORDER BY location_id;`}</pre>
+              <pre>{`SELECT location_name, danger_level, safe_to_enter, is_illuminated,
+       hiding_available, hiding_place, weather_effect
+FROM location_safety
+ORDER BY location_id;`}</pre>
+              <pre>{`SELECT location_name, hiding_place
+FROM available_hiding_places;`}</pre>
+              <pre>{`SELECT title, description, time_to_resolution_minutes
+FROM encounter_status;`}</pre>
+              <h4>Community events · scheduled by the in-game calendar</h4>
+              <pre>{`SELECT event_id, name, location_name, occurrence_day,
+       start_minutes, end_minutes, status, minimum_energy,
+       participation_requirements, allowed_weather
+FROM community_events
+ORDER BY occurrence_day, start_minutes;`}</pre>
+              <pre>{`SELECT activity_id, event_id, name, duration_minutes,
+       energy_cost, money_reward, relationship_resident_name
+FROM community_event_activities
+ORDER BY event_id, activity_id;`}</pre>
+              <pre>{`SELECT event_id, occurrence_day, resident_name, location_name
+FROM community_event_roster
+ORDER BY event_id, resident_id;`}</pre>
+              <pre>{`SELECT event_name, occurrence_day, status, is_participating,
+       completed_activity_ids, money_reward, relationship_reward
+FROM my_event_history
+ORDER BY occurrence_day, event_id;`}</pre>
+              <p>Join or leave an active event at its location. Complete each activity at most once per occurrence.</p>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('JOIN_EVENT', 2);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('PARTICIPATE_ACTIVITY', 201);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('LEAVE_EVENT', 2);`}</pre>
+              <h4>Optional investigation · discovered information only</h4>
+              <pre>{`SELECT quest_id, title, status, outcome, chosen_route
+FROM mystery_status;`}</pre>
+              <pre>{`SELECT objective_id, description, is_optional, is_complete
+FROM mystery_objectives
+ORDER BY objective_id;`}</pre>
+              <pre>{`SELECT evidence_id, name, status, discovery_location_id,
+       discovered_day, discovered_minutes
+FROM my_mystery_evidence
+ORDER BY evidence_id;`}</pre>
+              <pre>{`SELECT evidence_id, lead
+FROM available_mystery_leads;`}</pre>
+              <pre>{`SELECT revelation_id, lead
+FROM available_mystery_revelation_leads;`}</pre>
+              <pre>{`SELECT revelation_id, title, description, related_evidence_ids,
+       related_resident_ids, related_decision_ids, consequences, interpretation
+FROM my_mystery_revelations
+ORDER BY revelation_id;`}</pre>
+              <pre>{`SELECT consequence_id, status, scheduled_day, activated_day, resolved_day
+FROM my_mystery_consequences;`}</pre>
+              <pre>{`SELECT connection_id, description
+FROM available_mystery_connections;`}</pre>
+              <pre>{`SELECT choice_id, label, location_id
+FROM available_mystery_decisions;`}</pre>
+              <pre>{`SELECT decision_id, choice_id, outcome, day, minutes
+FROM my_mystery_decisions;`}</pre>
+              <pre>{`SELECT ending_id, choice_label, decision_context
+FROM available_mystery_endings;`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('CHOOSE_ENDING', 401);`}</pre>
+              <pre>{`SELECT ending_id, title, outcome, consequences, status,
+       reached_day, reached_minutes
+FROM my_mystery_ending;`}</pre>
+              <pre>{`SELECT ending_id, lead FROM available_mystery_epilogue;`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('VIEW_EPILOGUE', 401);`}</pre>
+              <pre>{`SELECT epilogue FROM my_mystery_epilogue;`}</pre>
+              <p>Replace 401 with an ending_id currently listed as available. An ending is a story milestone, not a new game or a stop to sandbox play.</p>
+              <h4>Optional character stories · discovery and progress</h4>
+              <pre>{`SELECT arc_id, title, lead, discovered_day
+FROM available_character_arcs;`}</pre>
+              <pre>{`SELECT arc_id, title, status, description, decision_label, outcome
+FROM my_character_arcs;`}</pre>
+              <pre>{`SELECT arc_id, objective_id, description, is_optional, status
+FROM my_character_arc_objectives
+ORDER BY arc_id, objective_id;`}</pre>
+              <pre>{`SELECT evidence_id, arc_id, name, status, description
+FROM my_character_arc_evidence;`}</pre>
+              <pre>{`SELECT evidence_id, arc_id, lead
+FROM available_character_arc_evidence;`}</pre>
+              <pre>{`SELECT decision_id, arc_id, label, context, location_id
+FROM available_character_arc_decisions;`}</pre>
+              <pre>{`SELECT arc_id, title, event, target_id, day, minutes
+FROM my_character_arc_history
+ORDER BY day, minutes, event_id;`}</pre>
+              <p>Listen to an available resident's gossip first. Start a discovered story with START_CHARACTER_STORY, then use its currently available objectives, evidence, and decisions. Finish or abandon it explicitly; completed history stays with this life.</p>
+              <p>For each action, use only a target ID currently present in the matching available-character-story table. The UI displays SQL examples only after their targets are legitimately discovered.</p>
+              <p>Talk to Niko at the Barangay Hall, then use validated SQL actions to start and follow the optional investigation.</p>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('START_MYSTERY', 3);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('INVESTIGATE', 101);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('EXAMINE_EVIDENCE', 101);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('INVESTIGATE', 107);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('EXAMINE_EVIDENCE', 107);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('REVEAL_STORY', 301);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('REPAIR_TRUST', 18);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('COMPLETE_OBJECTIVE', 201);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('INVESTIGATE', 102);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('EXAMINE_EVIDENCE', 102);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('COMPLETE_OBJECTIVE', 202);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('CONNECT_EVIDENCE', 1);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('MAKE_DECISION', 1);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('COMPLETE_OBJECTIVE', 203);`}</pre>
+              <p>Alternative route: hear rumor 6 from Niko, ask Selya to verify it with VERIFY_RUMOR, then use connection 2.</p>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('LISTEN_GOSSIP', 6);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('TALK', 13);`}</pre>
+              <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('VERIFY_RUMOR', 6);`}</pre>
             </details>
             <form
               onSubmit={(event) => { event.preventDefault(); executeQuery(); }}
@@ -631,12 +1034,12 @@ ORDER BY location_id;`}</pre>
             <section className="query-output">
               <div className="output-header">
                 <span>RESULTS</span>
-                {result && <b className="success-indicator">{result.type === "action" ? `${result.affectedRows} ACTION APPLIED` : "QUERY COMPLETE"}</b>}
-                {error && <b className="error-indicator">ERROR</b>}
+                {result && <b className="success-indicator" role="status">{result.type === "action" ? `${result.affectedRows} ACTION APPLIED` : "QUERY COMPLETE"}</b>}
+                {error && <b className="error-indicator" role="alert">ERROR</b>}
               </div>
               <div className="output-body">
-                {error ? <p className="output-error">{error}</p> : result?.type === "action" ? (
-                  <p className="dialogue-output">{result.message}</p>
+                {error ? <p className="output-error" role="alert">{error}</p> : result?.type === "action" ? (
+                  <p className="dialogue-output" role="status">{result.message}</p>
                 ) : result?.type === "query" ? (
                   <QueryTables tables={result.tables} />
                 ) : <p className="output-empty">Results, dialogue, and validation messages appear here.</p>}
@@ -663,6 +1066,59 @@ ORDER BY location_id;`}</pre>
         <span><Save size={12} /> INDEXEDDB SAVE · {saveState}</span>
       </footer>
     </main>
+  );
+}
+
+function DangerPanel({ danger, locationSafety, safetyState, weatherId }) {
+  const encounter = safetyState.activeEncounter;
+  const encounterDetails = encounter
+    ? NIGHT_ENCOUNTERS.find((entry) => entry.type === encounter.type)
+    : null;
+  const stateLabel = safetyState.isHiding
+    ? `Hiding ${locationSafety.hidingPlace ?? "in a designated place"}`
+    : encounter
+      ? "Encounter nearby · choose to hide or leave"
+      : danger.safeToEnter
+        ? "No immediate safety warning"
+        : "High danger · consider a safer route";
+
+  return (
+    <section className="danger-panel" aria-label="Night safety">
+      <div className="danger-heading">
+        <div><div className="overline">NIGHT SAFETY · WEATHER-AWARE</div><h3>Area Safety</h3></div>
+        <span className={`danger-level ${danger.dangerLevel.toLowerCase()}`}>{danger.dangerLevel}</span>
+      </div>
+      <p className={danger.safeToEnter ? "danger-status" : "danger-status warning"}>{stateLabel}</p>
+      <div className="danger-facts">
+        <span>{locationSafety.indoor ? "Indoor" : "Outdoor"}</span>
+        <span>{locationSafety.illuminated ? "Illuminated" : "Unlit"}</span>
+        <span>{weatherId}{!locationSafety.indoor && ["RAINY", "STORMY"].includes(weatherId) ? " · reduced visibility" : ""}</span>
+      </div>
+      {encounter && (
+        <article className="encounter-notice">
+          <strong>{encounter.title}</strong>
+          <p>{encounterDetails?.description}</p>
+          <small>Remaining exposed for {DANGER_ENCOUNTER_DURATION_MINUTES} minutes can cost up to {DANGER_EXPOSURE_ENERGY_COST} energy. Hiding or leaving avoids this fixed consequence.</small>
+        </article>
+      )}
+      {!safetyState.isHiding && danger.hidingAvailable && (
+        <p className="hiding-place-note">Designated hiding place: {locationSafety.hidingPlace}</p>
+      )}
+      <details className="danger-examples">
+        <summary>Safety actions · SQL only</summary>
+        <pre>{`SELECT location_name, danger_level, safe_to_enter, hiding_available
+FROM location_safety
+WHERE location_id = ${locationSafety.locationId};`}</pre>
+        {danger.hidingAvailable && !safetyState.isHiding && (
+          <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('HIDE', ${locationSafety.locationId});`}</pre>
+        )}
+        {safetyState.isHiding && (
+          <pre>{`INSERT INTO player_actions (action_type, target_id)
+VALUES ('STOP_HIDING', ${locationSafety.locationId});`}</pre>
+        )}
+      </details>
+    </section>
   );
 }
 
@@ -880,7 +1336,7 @@ function EmploymentPanel({ currentEmployment, employmentHistory, workSessions })
       )}
       <p className="employment-rules">
         Sessions take {WORK_SESSION_MINUTES} minutes, cost {WORK_ENERGY_COST} energy, and hunger rises with in-game time.
-        Shift: 6:00 AM–6:00 PM; up to {MAX_WORK_SESSIONS_PER_DAY} sessions per day.
+        Shift: {formatTime(WORKDAY_START_MINUTES)}–{formatTime(WORKDAY_END_MINUTES)}; up to {MAX_WORK_SESSIONS_PER_DAY} sessions per day.
       </p>
       <div className="jobs-table-wrap">
         <table className="jobs-table">

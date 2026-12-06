@@ -10,7 +10,10 @@ export default function SqlEditor({ value, onChange, onCreateEditor }) {
       height="150px"
       extensions={extensions}
       onChange={onChange}
-      onCreateEditor={onCreateEditor}
+      onCreateEditor={(view) => {
+        view.contentDOM.setAttribute("aria-label", "SQL query editor");
+        onCreateEditor?.(view);
+      }}
       basicSetup={{ lineNumbers: true, foldGutter: false, highlightActiveLine: true }}
       aria-label="SQL query editor"
     />

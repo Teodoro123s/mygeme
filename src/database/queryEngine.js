@@ -18,7 +18,7 @@ const SAFE_FUNCTIONS = new Set([
 ]);
 
 export async function parseSingleStatement(sql) {
-  const parserModule = await import("node-sql-parser");
+  const parserModule = await import("node-sql-parser/build/sqlite.js");
   const Parser = parserModule.default?.Parser ?? parserModule.Parser;
   const parser = new Parser();
   let ast;

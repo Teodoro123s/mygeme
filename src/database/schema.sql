@@ -150,13 +150,43 @@ CREATE TABLE selling_history (
 
 CREATE TABLE food_consumption_history (
   consumption_id INTEGER PRIMARY KEY,
-  product_id INTEGER NOT NULL REFERENCES store_products(product_id),
+  product_id INTEGER NOT NULL CHECK (product_id > 0),
   quantity INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 10),
   hunger_before INTEGER NOT NULL CHECK (hunger_before BETWEEN 0 AND 100),
   hunger_after INTEGER NOT NULL CHECK (hunger_after BETWEEN 0 AND 100),
   hunger_restored INTEGER NOT NULL CHECK (hunger_restored BETWEEN 0 AND 100),
   day INTEGER NOT NULL CHECK (day > 0),
   minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439)
+);
+
+CREATE TABLE fishing_history (
+  fishing_id INTEGER PRIMARY KEY,
+  location_id INTEGER NOT NULL REFERENCES locations(id),
+  start_day INTEGER NOT NULL CHECK (start_day > 0),
+  start_minutes INTEGER NOT NULL CHECK (start_minutes BETWEEN 0 AND 1439),
+  end_day INTEGER NOT NULL CHECK (end_day >= start_day),
+  end_minutes INTEGER NOT NULL CHECK (end_minutes BETWEEN 0 AND 1439),
+  weather_id TEXT NOT NULL CHECK (weather_id IN ('SUNNY', 'CLOUDY', 'RAINY', 'STORMY')),
+  outcome TEXT NOT NULL CHECK (outcome IN ('CAUGHT', 'NO_CATCH'))
+);
+
+CREATE TABLE cooking_history (
+  cooking_id INTEGER PRIMARY KEY,
+  recipe_id INTEGER NOT NULL CHECK (recipe_id BETWEEN 1 AND 3),
+  location_id INTEGER NOT NULL REFERENCES locations(id),
+  day INTEGER NOT NULL CHECK (day > 0),
+  minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439),
+  output_name TEXT NOT NULL
+);
+
+CREATE TABLE errand_history (
+  errand_id INTEGER NOT NULL CHECK (errand_id > 0),
+  event_id INTEGER NOT NULL CHECK (event_id > 0),
+  event TEXT NOT NULL CHECK (event IN ('DISCOVERED', 'ACCEPTED', 'COMPLETED')),
+  target_id INTEGER NOT NULL,
+  day INTEGER NOT NULL CHECK (day > 0),
+  minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439),
+  PRIMARY KEY (errand_id, event_id)
 );
 
 CREATE TABLE sleep_history (
@@ -284,6 +314,103 @@ CREATE TABLE game_clock (
   weather TEXT NOT NULL
 );
 
+CREATE TABLE player_safety (
+  player_id INTEGER PRIMARY KEY REFERENCES players(id),
+  is_hiding INTEGER NOT NULL CHECK (is_hiding IN (0, 1)),
+  hiding_location_id INTEGER REFERENCES locations(id),
+  active_encounter_id INTEGER,
+  active_location_id INTEGER REFERENCES locations(id),
+  active_encounter_type TEXT,
+  active_encounter_title TEXT,
+  active_started_day INTEGER,
+  active_started_minutes INTEGER,
+  CHECK (
+    (is_hiding = 0 AND hiding_location_id IS NULL) OR
+    (is_hiding = 1 AND hiding_location_id IS NOT NULL)
+  ),
+  CHECK (
+    (active_encounter_id IS NULL AND active_location_id IS NULL AND
+      active_encounter_type IS NULL AND active_encounter_title IS NULL AND
+      active_started_day IS NULL AND active_started_minutes IS NULL) OR
+    (active_encounter_id IS NOT NULL AND active_location_id IS NOT NULL AND
+      active_encounter_type IS NOT NULL AND active_encounter_title IS NOT NULL AND
+      active_started_day > 0 AND active_started_minutes BETWEEN 0 AND 1439)
+  )
+);
+
+CREATE TABLE danger_encounter_history (
+  player_id INTEGER NOT NULL REFERENCES players(id),
+  encounter_id INTEGER NOT NULL,
+  location_id INTEGER NOT NULL REFERENCES locations(id),
+  encounter_type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  started_day INTEGER NOT NULL CHECK (started_day > 0),
+  started_minutes INTEGER NOT NULL CHECK (started_minutes BETWEEN 0 AND 1439),
+  ended_day INTEGER,
+  ended_minutes INTEGER,
+  outcome TEXT NOT NULL CHECK (outcome IN ('active', 'left_area', 'avoided', 'exposed')),
+  PRIMARY KEY (player_id, encounter_id),
+  CHECK (
+    (outcome = 'active' AND ended_day IS NULL AND ended_minutes IS NULL) OR
+    (outcome != 'active' AND ended_day >= started_day AND ended_minutes BETWEEN 0 AND 1439)
+  )
+);
+
+CREATE TABLE player_character_story_arcs (
+  player_id INTEGER NOT NULL REFERENCES players(id),
+  arc_id INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN (
+    'HIDDEN', 'AVAILABLE', 'ACTIVE', 'COMPLETED', 'FAILED', 'ABANDONED'
+  )),
+  discovered_day INTEGER,
+  discovered_minutes INTEGER,
+  started_day INTEGER,
+  started_minutes INTEGER,
+  finished_day INTEGER,
+  finished_minutes INTEGER,
+  decision_id INTEGER,
+  outcome TEXT,
+  completion_applied INTEGER NOT NULL CHECK (completion_applied IN (0, 1)),
+  PRIMARY KEY (player_id, arc_id)
+);
+
+CREATE TABLE player_character_story_objectives (
+  player_id INTEGER NOT NULL,
+  arc_id INTEGER NOT NULL,
+  objective_id INTEGER NOT NULL,
+  is_complete INTEGER NOT NULL CHECK (is_complete IN (0, 1)),
+  PRIMARY KEY (player_id, arc_id, objective_id),
+  FOREIGN KEY (player_id, arc_id)
+    REFERENCES player_character_story_arcs(player_id, arc_id)
+);
+
+CREATE TABLE player_character_story_evidence (
+  player_id INTEGER NOT NULL,
+  arc_id INTEGER NOT NULL,
+  evidence_id INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('DISCOVERED', 'EXAMINED')),
+  discovered_day INTEGER NOT NULL CHECK (discovered_day > 0),
+  discovered_minutes INTEGER NOT NULL CHECK (discovered_minutes BETWEEN 0 AND 1439),
+  examined_day INTEGER,
+  examined_minutes INTEGER,
+  PRIMARY KEY (player_id, evidence_id),
+  FOREIGN KEY (player_id, arc_id)
+    REFERENCES player_character_story_arcs(player_id, arc_id)
+);
+
+CREATE TABLE player_character_story_history (
+  player_id INTEGER NOT NULL,
+  arc_id INTEGER NOT NULL,
+  event_id INTEGER NOT NULL,
+  event TEXT NOT NULL,
+  target_id INTEGER NOT NULL,
+  day INTEGER NOT NULL CHECK (day > 0),
+  minutes INTEGER NOT NULL CHECK (minutes BETWEEN 0 AND 1439),
+  PRIMARY KEY (player_id, arc_id, event_id),
+  FOREIGN KEY (player_id, arc_id)
+    REFERENCES player_character_story_arcs(player_id, arc_id)
+);
+
 CREATE TABLE story_flags (
   player_id INTEGER NOT NULL REFERENCES players(id),
   flag_name TEXT NOT NULL,
@@ -354,7 +481,14 @@ CREATE TABLE social_history (
   player_id INTEGER NOT NULL REFERENCES players(id),
   social_event_id INTEGER NOT NULL,
   action_type TEXT NOT NULL CHECK (
-    action_type IN ('TALK', 'DIALOGUE', 'LISTEN_GOSSIP', 'ASK_ABOUT', 'INVESTIGATE_GOSSIP')
+    action_type IN (
+      'TALK', 'DIALOGUE', 'EVENT_ACTIVITY',
+      'LISTEN_GOSSIP', 'ASK_ABOUT', 'INVESTIGATE_GOSSIP',
+      'MYSTERY_DECISION', 'MYSTERY_REVELATION', 'MYSTERY_TRUST_REPAIR',
+      'ENDING_DECISION', 'ENDING_CONSEQUENCE', 'ENDING_EPILOGUE',
+      'CHARACTER_ARC_DECISION', 'CHARACTER_ARC_CONSEQUENCE',
+      'ERRAND_COMPLETE'
+    )
   ),
   resident_id INTEGER REFERENCES residents(id),
   gossip_id INTEGER REFERENCES gossip_catalog(gossip_id),

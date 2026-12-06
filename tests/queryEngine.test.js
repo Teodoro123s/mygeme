@@ -30,9 +30,21 @@ import {
   isBusinessActionAvailable,
   isBusinessOpenAt,
 } from "../src/database/businessData.js";
-import { getResidentWorldStatus, NPC_SCHEDULES } from "../src/database/npcScheduleData.js";
+import {
+  COMMUNITY_EVENTS,
+  getResidentWorldStatus,
+  hasResidentRoute,
+  NPC_ENVIRONMENT_RULES,
+  NPC_SCHEDULES,
+} from "../src/database/npcScheduleData.js";
 import { getWorldPeriod, getWorldPeriodLabel } from "../src/database/worldTime.js";
 import { GOSSIP_CATALOG } from "../src/database/socialData.js";
+import { getDangerStatus } from "../src/database/dangerSystem.js";
+import { getWeatherAt } from "../src/database/weatherSystem.js";
+import { getCommunityEvent, getEventOccurrenceStatus } from "../src/database/communityEventSystem.js";
+import { MYSTERY_QUEST } from "../src/database/mysterySystem.js";
+import { validateSave } from "../src/systems/saveSystem.js";
+import { syncLegacyPublicDatabase } from "../src/database/legacySystem.js";
 
 let SQL;
 const openDatabases = [];
@@ -141,6 +153,8 @@ function createDatabases(state = createInitialGameState()) {
   seed(queryDb, "INSERT INTO location_connections VALUES (?, ?)", connectionRows);
   seed(queryDb, "INSERT INTO quests VALUES (?, ?, ?, ?)", [[
     quest.id, quest.title, quest.description, quest.reward_money,
+  ], [
+    MYSTERY_QUEST.id, MYSTERY_QUEST.title, MYSTERY_QUEST.description, 0,
   ]]);
   const locationById = new Map(locations.map((location) => [location.id, location]));
   seed(queryDb, `INSERT INTO available_jobs
@@ -185,6 +199,148 @@ function createDatabases(state = createInitialGameState()) {
   syncProtectedDatabase(privateDb, state);
   syncPublicDatabase(queryDb, state);
   return { privateDb, queryDb };
+}
+
+async function submitAction(state, actionType, targetId, databases) {
+  const result = await runPlayerSql(
+    `INSERT INTO player_actions (action_type, target_id) VALUES ('${actionType}', ${targetId})`,
+    state,
+    databases,
+  );
+  return result.state;
+}
+
+async function submitActions(state, actions, databases) {
+  for (const [actionType, targetId] of actions) {
+    state = await submitAction(state, actionType, targetId, databases);
+  }
+  return state;
+}
+
+function placeAtNextStoryWindow(state, locationId, {
+  periods = ["morning", "afternoon", "evening"],
+  residentIds = [],
+  allowedWeather = null,
+} = {}) {
+  const now = state.day * 1440 + state.minutes;
+  for (let day = state.day; day <= state.day + 28; day += 1) {
+    for (let minutes = 0; minutes < 1440; minutes += 15) {
+      if (day * 1440 + minutes < now || !periods.includes(getWorldPeriod(minutes))) continue;
+      const weather = getWeatherAt(day, minutes).id;
+      if (allowedWeather && !allowedWeather.includes(weather)) continue;
+      const candidate = {
+        ...state,
+        day,
+        minutes,
+        weather,
+        activeConversation: null,
+        character: { ...state.character, locationId },
+      };
+      if (residentIds.some((residentId) => {
+        const status = getResidentWorldStatus(residentId, minutes, candidate);
+        return status.locationId !== locationId || !status.isAvailable;
+      })) continue;
+      return candidate;
+    }
+  }
+  throw new Error(`Could not find a valid story window at location ${locationId}.`);
+}
+
+function placeAtNextMarketDay(state) {
+  const event = getCommunityEvent(2);
+  const now = state.day * 1440 + state.minutes;
+  for (let day = state.day; day <= state.day + 28; day += 1) {
+    if (((day - 1) % 7) + 1 !== event.dayOfWeek || day * 1440 + event.startMinutes < now) continue;
+    const candidate = {
+      ...state,
+      day,
+      minutes: event.startMinutes,
+      weather: getWeatherAt(day, event.startMinutes).id,
+      activeConversation: null,
+      character: { ...state.character, locationId: event.locationId },
+    };
+    if (
+      getEventOccurrenceStatus(event, day, candidate) === "ACTIVE" &&
+      getResidentWorldStatus(7, candidate.minutes, candidate).isAvailable
+    ) return candidate;
+  }
+  throw new Error("Could not find a valid Public Market Day for the farmer story test.");
+}
+
+async function discoverCharacterStory(state, {
+  arcId,
+  gossipId,
+  sourceResidentId,
+  sourceLocationId,
+  periods,
+}, databases) {
+  state = placeAtNextStoryWindow(state, sourceLocationId, {
+    periods,
+    residentIds: [sourceResidentId],
+  });
+  state = await submitAction(state, "TALK", sourceResidentId, databases);
+  state = await submitAction(state, "LISTEN_GOSSIP", gossipId, databases);
+  expect(databases.queryDb.exec(
+    "SELECT arc_id FROM available_character_arcs WHERE arc_id = " + arcId,
+  )[0]?.values).toEqual([[arcId]]);
+  return submitAction(state, "START_CHARACTER_STORY", arcId, databases);
+}
+
+async function buildFullyRevealedPrivateMystery(databases) {
+  let state = await submitActions(createInitialGameState(), [
+    ["TRAVEL", 2],
+    ["TRAVEL", 3],
+    ["TALK", 18],
+    ["START_MYSTERY", 3],
+    ["INVESTIGATE", 101],
+    ["EXAMINE_EVIDENCE", 101],
+    ["COMPLETE_OBJECTIVE", 201],
+    ["LISTEN_GOSSIP", 6],
+    ["TRAVEL", 2],
+    ["TRAVEL", 1],
+    ["TRAVEL", 13],
+    ["TALK", 13],
+    ["VERIFY_RUMOR", 6],
+    ["COMPLETE_OBJECTIVE", 202],
+    ["TRAVEL", 1],
+    ["TRAVEL", 2],
+    ["TRAVEL", 3],
+    ["TALK", 3],
+    ["LISTEN_GOSSIP", 10],
+    ["DIALOGUE", 28],
+    ["TALK", 18],
+    ["VERIFY_RUMOR", 10],
+    ["REVEAL_STORY", 301],
+    ["CONNECT_EVIDENCE", 2],
+    ["REVEAL_STORY", 302],
+    ["TRAVEL", 2],
+    ["TRAVEL", 1],
+    ["TRAVEL", 13],
+    ["TALK", 13],
+    ["MAKE_DECISION", 2],
+    ["COMPLETE_OBJECTIVE", 203],
+    ["TRAVEL", 1],
+    ["SLEEP", 1],
+  ], databases);
+  state = advanceToNextMorning(state);
+  state = await submitActions(state, [
+    ["TRAVEL", 2],
+    ["TRAVEL", 3],
+    ["TALK", 18],
+    ["DIALOGUE", 29],
+  ], databases);
+  return state;
+}
+
+function advanceToNextMorning(state) {
+  const day = state.day + 1;
+  return {
+    ...state,
+    day,
+    minutes: 480,
+    weather: getWeatherAt(day, 480).id,
+    activeConversation: null,
+  };
 }
 
 describe("expanded barangay world", () => {
@@ -306,6 +462,73 @@ describe("dynamic world clock, schedules, and public status", () => {
     }
   });
 
+  it("applies distinct deterministic weather, night, danger, and community reactions", () => {
+    expect(NPC_ENVIRONMENT_RULES).toHaveLength(residents.length);
+    expect(new Set(NPC_ENVIRONMENT_RULES.map(({ residentId }) => residentId)).size)
+      .toBe(residents.length);
+    for (const rule of NPC_ENVIRONMENT_RULES) {
+      expect(locations.some(({ id }) => id === rule.homeLocationId)).toBe(true);
+      expect(locations.some(({ id }) => id === rule.shelterLocationId)).toBe(true);
+      expect(hasResidentRoute(rule.homeLocationId, rule.shelterLocationId)).toBe(true);
+      const schedule = NPC_SCHEDULES.find(({ residentId }) => residentId === rule.residentId);
+      for (const entry of Object.values(schedule.periods)) {
+        expect(hasResidentRoute(entry.locationId, rule.shelterLocationId)).toBe(true);
+      }
+    }
+
+    expect(getResidentWorldStatus(7, 600, { weather: "SUNNY" })).toMatchObject({
+      locationId: 6,
+      environmentalState: "WORKING",
+      isActivityAvailable: true,
+      isSheltering: false,
+    });
+    expect(getResidentWorldStatus(7, 600, { weather: "CLOUDY" }).locationId).toBe(6);
+    expect(getResidentWorldStatus(7, 600, { weather: "RAINY" })).toMatchObject({
+      locationId: 6,
+      environmentalState: "SHELTERING",
+      isAvailable: true,
+      isActivityAvailable: false,
+      isSheltering: true,
+    });
+    expect(getResidentWorldStatus(7, 600, { weather: "STORMY" }).environmentalState)
+      .toBe("SHELTERING");
+
+    expect(getResidentWorldStatus(5, 1080, { weather: "STORMY" })).toMatchObject({
+      locationId: 3,
+      environmentalState: "SHELTERING",
+      isSheltering: true,
+    });
+    expect(getResidentWorldStatus(11, 600, {
+      weather: "SUNNY",
+      safety: { activeEncounter: { locationId: 11 } },
+    })).toMatchObject({
+      environmentalState: "SHELTERING",
+      activity: "sheltering during a nearby encounter",
+    });
+
+    expect(getResidentWorldStatus(1, 1260, { weather: "SUNNY" })).toMatchObject({
+      locationId: 13,
+      environmentalState: "RETURNING_HOME",
+    });
+    expect(getResidentWorldStatus(1, 1290, { weather: "SUNNY" }).environmentalState)
+      .toBe("RESTING");
+
+    const gathering = getResidentWorldStatus(7, 1080, { weather: "SUNNY" });
+    expect(COMMUNITY_EVENTS[0].name).toBe("Evening plaza gathering");
+    expect(gathering).toMatchObject({
+      locationId: 5,
+      communityEvent: "Evening plaza gathering",
+      environmentalState: "NORMAL",
+    });
+    expect(getResidentWorldStatus(7, 1080, { weather: "RAINY" }).communityEvent).toBeNull();
+    expect(getResidentWorldStatus(8, 900, { weather: "SUNNY" })).toMatchObject({
+      locationId: 7,
+      environmentalState: "UNAVAILABLE",
+      isAvailable: false,
+      isActivityAvailable: false,
+    });
+  });
+
   it("exposes only current clock, resident presence, and business status through SQL", async () => {
     const state = createInitialGameState();
     state.day = 3;
@@ -335,6 +558,7 @@ describe("dynamic world clock, schedules, and public status", () => {
       ["Carinderia", 1],
       ["Rice Farm", 1],
       ["Barangay Health Center", 1],
+      ["Riverside", 1],
     ]);
 
     const publicResidents = await runPlayerSql(
@@ -346,6 +570,24 @@ describe("dynamic world clock, schedules, and public status", () => {
     expect(publicResidents.result[0].columns).toEqual([
       "resident_id", "name", "location_name", "activity", "is_available",
     ]);
+    const residentEnvironment = await runPlayerSql(
+      `SELECT environmental_state, is_activity_available, is_sheltering
+       FROM resident_status
+       WHERE resident_id = 1`,
+      state,
+      databases,
+    );
+    expect(residentEnvironment.result[0].values).toEqual([["RESTING", 1, 0]]);
+    await expect(runPlayerSql(
+      "SELECT home_location_id FROM resident_status",
+      state,
+      databases,
+    )).rejects.toThrow("no such column: home_location_id");
+    await expect(runPlayerSql(
+      "UPDATE resident_status SET environmental_state = 'WORKING'",
+      state,
+      databases,
+    )).rejects.toThrow("Only SELECT");
     expect(await runPlayerSql(
       "SELECT business_name, operating_hours, status FROM business_status WHERE location_id = 10",
       state,
@@ -525,6 +767,427 @@ describe("dynamic world clock, schedules, and public status", () => {
   });
 });
 
+describe("scheduled community events", () => {
+  function marketDayState() {
+    const state = createInitialGameState();
+    state.character.locationId = 6;
+    state.day = 6;
+    state.minutes = 480;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    return state;
+  }
+
+  it("publishes the in-game calendar, activity details, scheduled roster, and read-only history", async () => {
+    const state = marketDayState();
+    const databases = createDatabases(state);
+    const events = await runPlayerSql(
+      `SELECT event_id, name, location_name, occurrence_day, status
+       FROM community_events
+       WHERE event_id = 2`,
+      state,
+      databases,
+    );
+    expect(events.result[0].values).toEqual([
+      [2, "Public Market Day", "Public Market", 6, "ACTIVE"],
+    ]);
+    expect((await runPlayerSql(
+      `SELECT activity_id, name, duration_minutes, energy_cost, money_reward
+       FROM community_event_activities WHERE event_id = 2`,
+      state,
+      databases,
+    )).result[0].values).toEqual([
+      [201, "Help sort the produce display", 45, 8, 60],
+    ]);
+    expect((await runPlayerSql(
+      `SELECT resident_id, resident_name
+       FROM community_event_roster
+       WHERE event_id = 2`,
+      state,
+      databases,
+    )).result[0].values).toEqual([[7, "Rosa"]]);
+    expect((await runPlayerSql(
+      "SELECT event_id, status FROM my_event_history",
+      state,
+      databases,
+    )).result[0].values).toEqual([]);
+    await expect(runPlayerSql(
+      "UPDATE community_events SET status = 'COMPLETED'",
+      state,
+      databases,
+    )).rejects.toThrow("Only SELECT");
+  });
+
+  it("validates SQL participation and grants event rewards only once", async () => {
+    const state = marketDayState();
+    const databases = createDatabases(state);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('PARTICIPATE_ACTIVITY', 201)",
+      state,
+      databases,
+    )).rejects.toThrow("Join Public Market Day");
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('JOIN_EVENT', 2)",
+      { ...state, character: { ...state.character, locationId: 1 } },
+      createDatabases({ ...state, character: { ...state.character, locationId: 1 } }),
+    )).rejects.toThrow("is at Public Market");
+
+    const joined = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('JOIN_EVENT', 2)",
+      state,
+      databases,
+    );
+    expect(joined.state.eventHistory).toMatchObject([{
+      eventId: 2,
+      occurrenceDay: 6,
+      status: "ACTIVE",
+      isParticipating: true,
+    }]);
+    const completed = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('PARTICIPATE_ACTIVITY', 201)",
+      joined.state,
+      databases,
+    );
+    expect(completed.state).toMatchObject({
+      minutes: 525,
+      character: { energy: 92, money: 560 },
+      eventHistory: [{
+        eventId: 2,
+        status: "COMPLETED",
+        isParticipating: false,
+        moneyReward: 60,
+        relationshipReward: 1,
+      }],
+    });
+    expect(completed.state.relationships.find((entry) => entry.residentId === 7).score).toBe(1);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('PARTICIPATE_ACTIVITY', 201)",
+      completed.state,
+      databases,
+    )).rejects.toThrow("completed and cannot be joined now");
+    expect((await runPlayerSql(
+      "SELECT status, money_reward, relationship_reward FROM my_event_history",
+      completed.state,
+      databases,
+    )).result[0].values).toEqual([["COMPLETED", 60, 1]]);
+    expect(databases.privateDb.exec(
+      "SELECT COUNT(*) FROM player_actions WHERE action_type = 'PARTICIPATE_ACTIVITY'",
+    )[0].values[0][0]).toBe(1);
+  });
+
+  it("enforces minimum energy and enough remaining event time before participation", async () => {
+    const tired = marketDayState();
+    tired.character.energy = 7;
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('JOIN_EVENT', 2)",
+      tired,
+      createDatabases(tired),
+    )).rejects.toThrow("at least 8 energy");
+    expect(tired.eventHistory).toEqual([]);
+
+    const late = marketDayState();
+    late.minutes = 690;
+    late.weather = getWeatherAt(late.day, late.minutes).id;
+    const lateDatabases = createDatabases(late);
+    const joined = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('JOIN_EVENT', 2)",
+      late,
+      lateDatabases,
+    );
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('PARTICIPATE_ACTIVITY', 201)",
+      joined.state,
+      lateDatabases,
+    )).rejects.toThrow("not enough time left");
+    expect(joined.state.character.money).toBe(500);
+    expect(joined.state.minutes).toBe(690);
+  });
+
+  it("supports leaving and rejoining, and records missed or weather-cancelled occurrences", async () => {
+    const state = marketDayState();
+    const databases = createDatabases(state);
+    const joined = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('JOIN_EVENT', 2)",
+      state,
+      databases,
+    );
+    const left = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('LEAVE_EVENT', 2)",
+      joined.state,
+      databases,
+    );
+    expect(left.state.eventHistory[0].isParticipating).toBe(false);
+    const rejoined = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('JOIN_EVENT', 2)",
+      left.state,
+      databases,
+    );
+    expect(rejoined.state.eventHistory[0].isParticipating).toBe(true);
+
+    const missed = createInitialGameState();
+    missed.day = 6;
+    missed.minutes = 710;
+    missed.weather = getWeatherAt(missed.day, missed.minutes).id;
+    const afterMissed = resolveAction("TRAVEL", 2, missed).state;
+    expect(getEventOccurrenceStatus(
+      getCommunityEvent(2),
+      6,
+      afterMissed,
+    )).toBe("MISSED");
+    expect(afterMissed.eventHistory).toEqual([]);
+
+    const stormy = createInitialGameState();
+    stormy.day = 20;
+    stormy.minutes = 470;
+    stormy.weather = getWeatherAt(stormy.day, stormy.minutes).id;
+    const afterStorm = resolveAction("TRAVEL", 2, stormy).state;
+    expect(getEventOccurrenceStatus(
+      getCommunityEvent(2),
+      20,
+      afterStorm,
+    )).toBe("CANCELLED");
+    expect(afterStorm.eventHistory).toEqual([]);
+  });
+});
+
+describe("optional character story arcs", () => {
+  it("supports the Maria and Rosa path with private resolution and no repeat consequences", async () => {
+    const databases = createDatabases();
+    let state = await discoverCharacterStory(createInitialGameState(), {
+      arcId: 501,
+      gossipId: 12,
+      sourceResidentId: 7,
+      sourceLocationId: 6,
+      periods: ["morning", "afternoon"],
+    }, databases);
+
+    state = placeAtNextStoryWindow(state, 2, {
+      periods: ["morning", "afternoon"],
+      residentIds: [1],
+    });
+    state = await submitAction(state, "TALK", 1, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5101, databases);
+    state = placeAtNextStoryWindow(state, 6, { periods: ["morning", "afternoon"] });
+    state = await submitAction(state, "INVESTIGATE_CHARACTER_STORY_EVIDENCE", 5801, databases);
+    state = await submitAction(state, "EXAMINE_CHARACTER_STORY_EVIDENCE", 5801, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5102, databases);
+    state = placeAtNextStoryWindow(state, 2, {
+      periods: ["morning", "afternoon"],
+      residentIds: [1],
+    });
+    state = await submitAction(state, "TALK", 1, databases);
+    expect(databases.queryDb.exec(
+      "SELECT decision_id FROM available_character_arc_decisions WHERE arc_id = 501",
+    )[0]?.values).toEqual([[5501]]);
+    state = await submitAction(state, "MAKE_CHARACTER_STORY_DECISION", 5501, databases);
+    expect(() => resolveAction("MAKE_CHARACTER_STORY_DECISION", 5502, state))
+      .toThrow("already made");
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY", 501, databases);
+    expect(state.characterStories.arcs.find((arc) => arc.arcId === 501)).toMatchObject({
+      status: "COMPLETED",
+      outcome: "KEEP_PRIVATE",
+      completedObjectiveIds: [5101, 5102],
+      completionApplied: true,
+    });
+    expect(() => resolveAction("COMPLETE_CHARACTER_STORY", 501, state))
+      .toThrow("not active");
+    expect(databases.queryDb.exec(
+      "SELECT status, decision_label, outcome FROM my_character_arcs WHERE arc_id = 501",
+    )[0]?.values[0]).toEqual([
+      "COMPLETED",
+      "Keep the old note private between Maria and Rosa",
+      "Maria and Rosa keep their old arrangement between themselves.",
+    ]);
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("supports the farmer's market-day solution and uses existing event history", async () => {
+    const databases = createDatabases();
+    let state = await discoverCharacterStory(createInitialGameState(), {
+      arcId: 502,
+      gossipId: 13,
+      sourceResidentId: 5,
+      sourceLocationId: 5,
+      periods: ["afternoon", "evening"],
+    }, databases);
+    state = placeAtNextStoryWindow(state, 8, {
+      periods: ["morning", "afternoon"],
+      residentIds: [9],
+    });
+    state = await submitAction(state, "TALK", 9, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5201, databases);
+    state = placeAtNextStoryWindow(state, 8, {
+      periods: ["morning", "afternoon"],
+      residentIds: [9],
+      allowedWeather: ["SUNNY", "CLOUDY"],
+    });
+    state = await submitAction(state, "INVESTIGATE_CHARACTER_STORY_EVIDENCE", 5802, databases);
+    state = await submitAction(state, "EXAMINE_CHARACTER_STORY_EVIDENCE", 5802, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5202, databases);
+
+    state = placeAtNextMarketDay(state);
+    state = await submitAction(state, "JOIN_EVENT", 2, databases);
+    state = await submitAction(state, "PARTICIPATE_ACTIVITY", 201, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5203, databases);
+    expect(state.eventHistory.find((event) => event.eventId === 2).completedActivityIds)
+      .toContain(201);
+
+    state = placeAtNextStoryWindow(state, 3, {
+      periods: ["morning", "afternoon"],
+      residentIds: [3],
+    });
+    state = await submitAction(state, "TALK", 3, databases);
+    expect(databases.queryDb.exec(
+      "SELECT decision_id FROM available_character_arc_decisions WHERE arc_id = 502",
+    )[0]?.values.map(([id]) => id)).toContain(5504);
+    state = await submitAction(state, "MAKE_CHARACTER_STORY_DECISION", 5504, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY", 502, databases);
+    expect(state.characterStories.arcs.find((arc) => arc.arcId === 502)).toMatchObject({
+      status: "COMPLETED",
+      outcome: "COMMUNITY_WORKDAY",
+      completedObjectiveIds: [5201, 5202, 5203],
+    });
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("supports Sam's teacher-assisted application path", async () => {
+    const databases = createDatabases();
+    let state = await discoverCharacterStory(createInitialGameState(), {
+      arcId: 503,
+      gossipId: 3,
+      sourceResidentId: 14,
+      sourceLocationId: 14,
+      periods: ["evening"],
+    }, databases);
+    state = placeAtNextStoryWindow(state, 4, {
+      periods: ["morning", "afternoon"],
+      residentIds: [17],
+    });
+    state = await submitAction(state, "TALK", 17, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5301, databases);
+    state = placeAtNextStoryWindow(state, 4, {
+      periods: ["morning", "afternoon"],
+      residentIds: [17],
+    });
+    state = await submitAction(state, "INVESTIGATE_CHARACTER_STORY_EVIDENCE", 5803, databases);
+    state = await submitAction(state, "EXAMINE_CHARACTER_STORY_EVIDENCE", 5803, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5302, databases);
+    state = placeAtNextStoryWindow(state, 4, {
+      periods: ["morning", "afternoon"],
+      residentIds: [16],
+    });
+    state = await submitAction(state, "TALK", 16, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5303, databases);
+    state = await submitAction(state, "MAKE_CHARACTER_STORY_DECISION", 5506, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY", 503, databases);
+
+    expect(state.characterStories.arcs.find((arc) => arc.arcId === 503)).toMatchObject({
+      status: "COMPLETED",
+      outcome: "TEACHER_SUPPORT",
+      completedObjectiveIds: [5301, 5302, 5303],
+    });
+    expect(state.relationships.find((entry) => entry.residentId === 16).score).toBeGreaterThan(0);
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("supports Berto's nameless route notice and records the trust tradeoff", async () => {
+    const databases = createDatabases();
+    let state = await discoverCharacterStory(createInitialGameState(), {
+      arcId: 504,
+      gossipId: 14,
+      sourceResidentId: 5,
+      sourceLocationId: 5,
+      periods: ["evening"],
+    }, databases);
+    state = placeAtNextStoryWindow(state, 9, {
+      periods: ["evening"],
+      residentIds: [10],
+    });
+    state = await submitAction(state, "TALK", 10, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5401, databases);
+    state = await submitAction(state, "INVESTIGATE_CHARACTER_STORY_EVIDENCE", 5804, databases);
+    state = await submitAction(state, "EXAMINE_CHARACTER_STORY_EVIDENCE", 5804, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5402, databases);
+    state = placeAtNextStoryWindow(state, 5, {
+      periods: ["evening"],
+      residentIds: [5],
+    });
+    state = await submitAction(state, "TALK", 5, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY_OBJECTIVE", 5403, databases);
+    state = placeAtNextStoryWindow(state, 3, {
+      periods: ["morning", "afternoon"],
+      residentIds: [3],
+    });
+    state = await submitAction(state, "TALK", 3, databases);
+    state = await submitAction(state, "MAKE_CHARACTER_STORY_DECISION", 5508, databases);
+    state = await submitAction(state, "COMPLETE_CHARACTER_STORY", 504, databases);
+
+    expect(state.characterStories.arcs.find((arc) => arc.arcId === 504)).toMatchObject({
+      status: "COMPLETED",
+      outcome: "SHARED_ROUTE_NOTICE",
+      completedObjectiveIds: [5401, 5402, 5403],
+    });
+    expect(state.relationships.find((entry) => entry.residentId === 10).trust).toBe(0);
+    expect(state.relationships.find((entry) => entry.residentId === 3).score).toBeGreaterThan(0);
+    state = {
+      ...state,
+      day: state.day + 1,
+      minutes: 0,
+      weather: getWeatherAt(state.day + 1, 0).id,
+      activeConversation: null,
+    };
+    state = placeAtNextStoryWindow(state, 9, {
+      periods: ["morning"],
+      residentIds: [10],
+    });
+    state = await submitAction(state, "TALK", 10, databases);
+    expect(state.relationships.find((entry) => entry.residentId === 10).trust).toBe(1);
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("allows an optional story to be abandoned without applying completion effects", async () => {
+    const databases = createDatabases();
+    let state = await discoverCharacterStory(createInitialGameState(), {
+      arcId: 501,
+      gossipId: 12,
+      sourceResidentId: 7,
+      sourceLocationId: 6,
+      periods: ["morning", "afternoon"],
+    }, databases);
+    state = await submitAction(state, "ABANDON_CHARACTER_STORY", 501, databases);
+    expect(state.characterStories.arcs.find((arc) => arc.arcId === 501)).toMatchObject({
+      status: "ABANDONED",
+      completionApplied: false,
+      history: expect.arrayContaining([expect.objectContaining({ event: "ABANDONED" })]),
+    });
+    expect(databases.queryDb.exec(
+      "SELECT status FROM my_character_arcs WHERE arc_id = 501",
+    )[0]?.values).toEqual([["ABANDONED"]]);
+    expect(validateSave(state)).toBe(true);
+    expect(() => resolveAction("ABANDON_CHARACTER_STORY", 501, state))
+      .toThrow("Only an active");
+  });
+
+  it("keeps unrevealed arcs out of public SQL and only allows validated progression", async () => {
+    const state = createInitialGameState();
+    const databases = createDatabases(state);
+    expect(databases.queryDb.exec("SELECT * FROM my_character_arcs")[0]?.values ?? []).toEqual([]);
+    expect(databases.queryDb.exec("SELECT * FROM available_character_arcs")[0]?.values ?? []).toEqual([]);
+    expect(databases.privateDb.exec(
+      "SELECT COUNT(*) FROM player_character_story_arcs WHERE status = 'HIDDEN'",
+    )[0]?.values[0][0]).toBe(4);
+    await expect(submitAction(state, "INVESTIGATE_CHARACTER_STORY_EVIDENCE", 5801, databases))
+      .rejects.toThrow("not available");
+    await expect(runPlayerSql(
+      "UPDATE my_character_arcs SET status = 'COMPLETED' WHERE arc_id = 501",
+      state,
+      databases,
+    )).rejects.toThrow("Only SELECT queries and validated player_actions are allowed");
+    await expect(submitAction(state, "START_CHARACTER_STORY", 501, databases))
+      .rejects.toThrow("not available to start");
+    expect(validateSave(state)).toBe(true);
+  });
+});
+
 describe("SQL statement boundary", () => {
   it("parses a single real SQLite SELECT statement", async () => {
     await expect(parseSingleStatement("SELECT name FROM residents;")).resolves.toMatchObject({ type: "select" });
@@ -631,6 +1294,125 @@ describe("SQL statement boundary", () => {
     expect(databases.queryDb.exec("PRAGMA query_only")[0].values[0][0]).toBe(1);
   });
 
+  it("supports SQL-only background selection and read-only legacy statistics", async () => {
+    const state = createInitialGameState({ seed: 202 });
+    const databases = createDatabases(state);
+    const options = await runPlayerSql(
+      "SELECT background_id, background_name FROM available_life_backgrounds ORDER BY background_id",
+      state,
+      databases,
+    );
+    expect(options.result[0].values).toHaveLength(4);
+    const focus = await runPlayerSql(
+      "SELECT community_focus_event_id FROM current_life",
+      state,
+      databases,
+    );
+    const repeatedSeed = createInitialGameState({ seed: 202 });
+    expect(focus.result[0].values).toEqual([[repeatedSeed.life.communityFocusEventId]]);
+
+    const selected = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('CHOOSE_BACKGROUND', 3)",
+      state,
+      databases,
+    );
+    expect(selected.state.life).toMatchObject({
+      backgroundId: 3,
+      backgroundSelectionOpen: false,
+      backgroundChosenAt: { day: 1, minutes: 480 },
+    });
+    expect(selected.state.character.money).toBe(500);
+    expect(selected.state.life.openingContactId).toBe(7);
+    const introductionState = {
+      ...selected.state,
+      character: { ...selected.state.character, locationId: 6 },
+    };
+    const introduction = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('TALK', 7)",
+      introductionState,
+      databases,
+    );
+    expect(introduction.message).toContain("The market is a good place to start");
+    expect(introduction.state.life.openingConversationHeard).toBe(true);
+    const closedOptions = await runPlayerSql(
+      "SELECT COUNT(*) FROM available_life_backgrounds",
+      selected.state,
+      databases,
+    );
+    expect(closedOptions.result[0].values).toEqual([[0]]);
+    const introductionStatus = await runPlayerSql(
+      "SELECT status FROM life_opportunities WHERE opportunity_type = 'INTRODUCTION'",
+      introduction.state,
+      databases,
+    );
+    expect(introductionStatus.result[0].values).toEqual([["COMPLETED"]]);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('CHOOSE_BACKGROUND', 2)",
+      selected.state,
+      databases,
+    )).rejects.toThrow("life has already begun");
+    await expect(runPlayerSql("UPDATE current_life SET background_id = 4", selected.state, databases))
+      .rejects.toThrow("Only SELECT queries and validated player_actions are allowed.");
+
+    const archivedState = {
+      ...selected.state,
+      workSessions: [{ wagePesos: 120 }],
+      eventHistory: [{ status: "COMPLETED", moneyReward: 30 }],
+      quest: { ...selected.state.quest, status: "completed" },
+      mystery: {
+        ...selected.state.mystery,
+        ending: {
+          ...selected.state.mystery.ending,
+          status: "REACHED",
+          endingId: 402,
+          reachedDay: 1,
+          reachedMinutes: 480,
+        },
+      },
+    };
+    const archive = {
+      id: "life-legacy-202",
+      characterId: archivedState.life.id,
+      recordType: "archived-life",
+      outcome: "retirement",
+      archivedAt: "2026-01-01T00:00:00.000Z",
+      state: archivedState,
+    };
+    syncLegacyPublicDatabase(databases.queryDb, [archive]);
+    const legacy = await runPlayerSql(
+      "SELECT character_id, background_name, outcome, money_earned_pesos, work_sessions_completed, community_events_attended, ending_id, ending_title FROM my_archived_lives",
+      selected.state,
+      databases,
+    );
+    expect(legacy.result[0].values).toEqual([[
+      archivedState.life.id, "Job Seeker", "retirement", 250, 1, 1, 402, "The Quiet Resolution",
+    ]]);
+    const totals = await runPlayerSql(
+      "SELECT lives_created, archived_lives, money_earned_pesos, work_sessions_completed, mysteries_solved, different_endings_reached FROM lifetime_statistics",
+      selected.state,
+      databases,
+    );
+    expect(totals.result[0].values).toEqual([[2, 1, 250, 1, 1, 1]]);
+    const decisions = await runPlayerSql(
+      "SELECT decision_type, decision_id, decision_label FROM my_archived_life_decisions WHERE decision_type = 'ENDING'",
+      selected.state,
+      databases,
+    );
+    expect(decisions.result[0].values).toEqual([[
+      "ENDING", 402, "Resolve the verified account privately",
+    ]]);
+    await expect(runPlayerSql(
+      "DELETE FROM my_archived_lives",
+      selected.state,
+      databases,
+    )).rejects.toThrow("Only SELECT queries and validated player_actions are allowed.");
+    await expect(runPlayerSql(
+      "SELECT * FROM archived_character_state",
+      selected.state,
+      databases,
+    )).rejects.toThrow("no such table: archived_character_state");
+  });
+
   it.each([
     "UPDATE player_status SET money = 0",
     "INSERT INTO residents VALUES (2, 'Intruder', 'None', 'None', 1, 'Hi')",
@@ -702,7 +1484,7 @@ describe("SQL statement boundary", () => {
     expect((await query("SELECT name FROM residents")).result[0].values).toEqual([["Aling Maria"]]);
     await action("TALK", 1);
     await action("ACCEPT_QUEST", 1);
-    expect((await query("SELECT id FROM dialogue_options ORDER BY id")).result[0].values).toEqual([[1], [2], [7]]);
+    expect((await query("SELECT id FROM dialogue_options ORDER BY id")).result[0].values).toEqual([[1], [2], [7], [30]]);
     expect((await query("SELECT sequence FROM quest_objectives ORDER BY sequence")).result[0].values).toEqual([[1], [2]]);
     await action("DIALOGUE", 1);
     await action("TRAVEL", 5);
@@ -797,6 +1579,9 @@ describe("SQL statement boundary", () => {
           [3, "Rice (1 kg)", 55],
           [4, "Bread", 24],
           [5, "Instant Noodles", 30],
+          [6, "Cooked Fish", 35],
+          [7, "Rice Meal", 45],
+          [8, "Fish and Rice Meal", 65],
         ],
       }],
     });
@@ -1385,6 +2170,627 @@ describe("game action validation", () => {
     expect(completed.character.money).toBe(600);
   });
 
+  it("keeps the mystery optional, reveals only discovered SQL records, and resolves a riverside path", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    const initialObjectives = await runPlayerSql(
+      "SELECT objective_id FROM mystery_objectives",
+      state,
+      databases,
+    );
+    const initialEvidence = await runPlayerSql(
+      "SELECT evidence_id FROM my_mystery_evidence",
+      state,
+      databases,
+    );
+    expect(initialObjectives.result[0].values).toEqual([]);
+    expect(initialEvidence.result[0].values).toEqual([]);
+    const initialRevelations = await runPlayerSql(
+      "SELECT revelation_id FROM my_mystery_revelations",
+      state,
+      databases,
+    );
+    expect(initialRevelations.result[0].values).toEqual([]);
+    const unrevealedLeads = await runPlayerSql(
+      "SELECT revelation_id FROM available_mystery_revelation_leads",
+      state,
+      databases,
+    );
+    expect(unrevealedLeads.result[0].values).toEqual([]);
+    await expect(runPlayerSql(
+      "SELECT * FROM mystery_revelation_catalog",
+      state,
+      databases,
+    )).rejects.toThrow("no such table");
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('START_MYSTERY', 3)",
+      state,
+      databases,
+    )).rejects.toThrow("Talk to Niko");
+    await expect(runPlayerSql(
+      "SELECT * FROM mystery_evidence_catalog",
+      state,
+      databases,
+    )).rejects.toThrow("no such table");
+
+    state = await submitAction(state, "TRAVEL", 2, databases);
+    state = await submitAction(state, "TRAVEL", 3, databases);
+    state = await submitAction(state, "TALK", 18, databases);
+    state = await submitAction(state, "START_MYSTERY", 3, databases);
+    expect(state.mystery).toMatchObject({
+      status: "ACTIVE",
+      revealedObjectiveIds: [201],
+      evidence: [],
+    });
+
+    expect(state.quest.status).toBe("available");
+    const firstObjective = await runPlayerSql(
+      "SELECT objective_id FROM mystery_objectives",
+      state,
+      databases,
+    );
+    expect(firstObjective.result[0].values).toEqual([[201]]);
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('REVEAL_STORY', 301)",
+      state,
+      databases,
+    )).rejects.toThrow("not available");
+    await expect(runPlayerSql(
+      "UPDATE my_mystery_revelations SET description = 'spoiler'",
+      state,
+      databases,
+    )).rejects.toThrow("Only SELECT");
+
+    state = await submitAction(state, "INVESTIGATE", 101, databases);
+    const discoveredEvidence = await runPlayerSql(
+      "SELECT evidence_id, status FROM my_mystery_evidence",
+      state,
+      databases,
+    );
+    expect(discoveredEvidence.result[0].values).toEqual([[101, "DISCOVERED"]]);
+    state = await submitAction(state, "EXAMINE_EVIDENCE", 101, databases);
+    state = await submitAction(state, "COMPLETE_OBJECTIVE", 201, databases);
+    for (const locationId of [5, 6, 1, 11]) {
+      state = await submitAction(state, "TRAVEL", locationId, databases);
+    }
+    state = await submitAction(state, "INVESTIGATE", 102, databases);
+    state = await submitAction(state, "EXAMINE_EVIDENCE", 102, databases);
+    state = await submitAction(state, "COMPLETE_OBJECTIVE", 202, databases);
+    for (const locationId of [1, 2, 3]) {
+      state = await submitAction(state, "TRAVEL", locationId, databases);
+    }
+    const connectionsAvailable = await runPlayerSql(
+      "SELECT connection_id FROM available_mystery_connections",
+      state,
+      databases,
+    );
+    expect(connectionsAvailable.result[0].values).toEqual([[1]]);
+    state = await submitAction(state, "CONNECT_EVIDENCE", 1, databases);
+    state = await submitAction(state, "TRAVEL", 5, databases);
+    state = await submitAction(state, "MAKE_DECISION", 1, databases);
+    state = await submitAction(state, "COMPLETE_OBJECTIVE", 203, databases);
+
+    expect(state.mystery).toMatchObject({
+      status: "COMPLETED",
+      outcome: "PUBLIC_DISCLOSURE",
+      route: "RIVERSIDE_MARKS",
+    });
+    expect(state.mystery.completedObjectiveIds).toEqual([201, 202, 203]);
+    expect(state.quest.status).toBe("available");
+    expect(validateSave(state)).toBe(true);
+    const decisions = await runPlayerSql(
+      "SELECT outcome FROM my_mystery_decisions",
+      state,
+      databases,
+    );
+    expect(decisions.result[0].values).toEqual([["PUBLIC_DISCLOSURE"]]);
+  });
+
+  it("unlocks the documentary interpretation and a recoverable public-disclosure consequence", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    state = await submitActions(state, [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["START_MYSTERY", 3],
+      ["INVESTIGATE", 101],
+      ["EXAMINE_EVIDENCE", 101],
+      ["COMPLETE_OBJECTIVE", 201],
+      ["INVESTIGATE", 107],
+      ["EXAMINE_EVIDENCE", 107],
+      ["REVEAL_STORY", 301],
+      ["TRAVEL", 5],
+      ["TRAVEL", 6],
+      ["TRAVEL", 1],
+      ["TRAVEL", 11],
+      ["INVESTIGATE", 102],
+      ["EXAMINE_EVIDENCE", 102],
+      ["COMPLETE_OBJECTIVE", 202],
+      ["TRAVEL", 1],
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["CONNECT_EVIDENCE", 1],
+      ["REVEAL_STORY", 302],
+    ], databases);
+
+    expect(state.mystery.revelations.map((entry) => entry.revelationId)).toEqual([301, 302]);
+    expect(state.mystery.revelations[1].interpretation).toContain("ledger and physical marks");
+    const publicRevelations = await runPlayerSql(
+      "SELECT revelation_id, title, interpretation FROM my_mystery_revelations ORDER BY revelation_id",
+      state,
+      databases,
+    );
+    expect(publicRevelations.result[0].values).toEqual([
+      [301, "The Carbon Copy's Other Author", null],
+      [302, "A Quiet Agreement", state.mystery.revelations[1].interpretation],
+    ]);
+
+    state = await submitActions(state, [
+      ["TRAVEL", 5],
+      ["MAKE_DECISION", 1],
+      ["COMPLETE_OBJECTIVE", 203],
+      ["TRAVEL", 3],
+      ["TRAVEL", 2],
+      ["TRAVEL", 1],
+    ], databases);
+    state = advanceToNextMorning(state);
+    state = await submitActions(state, [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+    ], databases);
+    expect(state.mystery.delayedConsequences[0]).toMatchObject({
+      consequenceId: "NIKO_GUARDED",
+      status: "ACTIVE",
+    });
+    const repairLeads = await runPlayerSql(
+      "SELECT action_type, target_id FROM available_mystery_trust_actions",
+      state,
+      databases,
+    );
+    expect(repairLeads.result[0].values).toEqual([["REPAIR_TRUST", 18]]);
+    state = await submitAction(state, "REPAIR_TRUST", 18, databases);
+    expect(state.relationships.find((entry) => entry.residentId === 18).trust).toBeGreaterThan(1);
+    expect(state.mystery.delayedConsequences[0].status).toBe("RESOLVED");
+    const followupOption = await runPlayerSql(
+      "SELECT id FROM dialogue_options WHERE option_key = 'MYSTERY_NIKO_FOLLOWUP'",
+      state,
+      databases,
+    );
+    expect(followupOption.result[0].values).toEqual([[29]]);
+    state = await submitAction(state, "DIALOGUE", 29, databases);
+    expect(state.mystery.revelations.map((entry) => entry.revelationId)).toEqual([301, 302, 303]);
+    expect(state.socialHistory.some((entry) =>
+      entry.actionType === "MYSTERY_TRUST_REPAIR" &&
+      entry.outcome === "ACKNOWLEDGED_PRIVACY_CONCERN")).toBe(true);
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("uses the misleading account and Selya's route for the private delayed follow-up", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    state = await submitActions(state, [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["START_MYSTERY", 3],
+      ["INVESTIGATE", 101],
+      ["EXAMINE_EVIDENCE", 101],
+      ["COMPLETE_OBJECTIVE", 201],
+      ["LISTEN_GOSSIP", 6],
+      ["TRAVEL", 2],
+      ["TRAVEL", 1],
+      ["TRAVEL", 13],
+      ["TALK", 13],
+      ["VERIFY_RUMOR", 6],
+      ["COMPLETE_OBJECTIVE", 202],
+      ["TRAVEL", 1],
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 3],
+      ["LISTEN_GOSSIP", 10],
+      ["DIALOGUE", 28],
+      ["TALK", 18],
+      ["VERIFY_RUMOR", 10],
+    ], databases);
+    expect(state.mystery.evidence.find((entry) => entry.evidenceId === 107)).toMatchObject({
+      status: "VERIFIED",
+      sourceGossipId: 10,
+    });
+    expect(state.gossipDiscoveries.find((entry) => entry.gossipId === 10).status).toBe("verified");
+
+    state = await submitActions(state, [
+      ["REVEAL_STORY", 301],
+      ["CONNECT_EVIDENCE", 2],
+      ["REVEAL_STORY", 302],
+      ["TRAVEL", 2],
+      ["TRAVEL", 1],
+      ["TRAVEL", 13],
+      ["TALK", 13],
+      ["MAKE_DECISION", 2],
+      ["COMPLETE_OBJECTIVE", 203],
+      ["TRAVEL", 1],
+      ["SLEEP", 1],
+    ], databases);
+    state = advanceToNextMorning(state);
+    state = await submitActions(state, [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+    ], databases);
+    expect(state.mystery.delayedConsequences[0]).toMatchObject({
+      consequenceId: "NIKO_FOLLOW_UP",
+      status: "ACTIVE",
+    });
+    expect(state.conversationHistory.at(-1).message).toContain("nameless correction");
+    const followupOption = await runPlayerSql(
+      "SELECT id FROM dialogue_options WHERE option_key = 'MYSTERY_NIKO_FOLLOWUP'",
+      state,
+      databases,
+    );
+    expect(followupOption.result[0].values).toEqual([[29]]);
+    state = await submitAction(state, "DIALOGUE", 29, databases);
+    expect(state.mystery.delayedConsequences[0].status).toBe("RESOLVED");
+    expect(state.mystery.revelations[1].interpretation).toContain("Selya's note");
+    const finalGossip = await runPlayerSql(
+      "SELECT gossip_id FROM available_gossip",
+      state,
+      databases,
+    );
+    expect(finalGossip.result[0].values).toContainEqual([11]);
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("supports the alternate verified-resident path and keeps its private decision in history", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    for (const [actionType, targetId] of [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["START_MYSTERY", 3],
+      ["INVESTIGATE", 101],
+      ["EXAMINE_EVIDENCE", 101],
+      ["COMPLETE_OBJECTIVE", 201],
+      ["LISTEN_GOSSIP", 6],
+      ["TRAVEL", 2],
+      ["TRAVEL", 1],
+      ["TRAVEL", 13],
+      ["TALK", 13],
+      ["VERIFY_RUMOR", 6],
+    ]) {
+      state = await submitAction(state, actionType, targetId, databases);
+    }
+    expect(state.mystery.evidence.find((entry) => entry.evidenceId === 103).status).toBe("VERIFIED");
+    expect(state.gossipDiscoveries.find((entry) => entry.gossipId === 6).status).toBe("verified");
+    state = await submitAction(state, "COMPLETE_OBJECTIVE", 202, databases);
+    for (const locationId of [1, 2, 3]) {
+      state = await submitAction(state, "TRAVEL", locationId, databases);
+    }
+    state = await submitAction(state, "CONNECT_EVIDENCE", 2, databases);
+    for (const locationId of [2, 1, 13]) {
+      state = await submitAction(state, "TRAVEL", locationId, databases);
+    }
+    state = await submitAction(state, "TALK", 13, databases);
+    state = await submitAction(state, "MAKE_DECISION", 2, databases);
+    const branchGossip = await runPlayerSql(
+      "SELECT gossip_id FROM available_gossip",
+      state,
+      databases,
+    );
+    expect(branchGossip.result[0].values).toContainEqual([9]);
+    const privateResponse = await runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('DIALOGUE', 27)",
+      state,
+      databases,
+    );
+    expect(privateResponse.message).toContain("after midnight");
+    state = privateResponse.state;
+    state = await submitAction(state, "LISTEN_GOSSIP", 9, databases);
+    state = await submitAction(state, "COMPLETE_OBJECTIVE", 203, databases);
+
+    expect(state.mystery).toMatchObject({
+      status: "COMPLETED",
+      outcome: "PRIVATE_REPAIR",
+      route: "QUIET_RESIDENT_NOTE",
+    });
+    expect(state.socialHistory.find((entry) => entry.actionType === "MYSTERY_DECISION")).toMatchObject({
+      actionType: "MYSTERY_DECISION",
+      residentId: 13,
+      outcome: "PRIVATE_REPAIR",
+    });
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("supports the evening witness alternative without making the main quest a prerequisite", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    for (const [actionType, targetId] of [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["START_MYSTERY", 3],
+      ["INVESTIGATE", 101],
+      ["EXAMINE_EVIDENCE", 101],
+      ["COMPLETE_OBJECTIVE", 201],
+      ["INVESTIGATE", 107],
+      ["EXAMINE_EVIDENCE", 107],
+      ["REVEAL_STORY", 301],
+      ["TRAVEL", 2],
+      ["TRAVEL", 1],
+      ["SLEEP", 1],
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TRAVEL", 9],
+      ["TALK", 10],
+      ["LISTEN_GOSSIP", 7],
+      ["TRAVEL", 8],
+      ["TRAVEL", 5],
+      ["TALK", 11],
+      ["VERIFY_RUMOR", 7],
+    ]) {
+      state = await submitAction(state, actionType, targetId, databases);
+    }
+    expect(state.mystery.evidence.find((entry) => entry.evidenceId === 106).status).toBe("VERIFIED");
+    state = await submitAction(state, "COMPLETE_OBJECTIVE", 202, databases);
+    state = await submitAction(state, "TRAVEL", 3, databases);
+    state = await submitAction(state, "CONNECT_EVIDENCE", 3, databases);
+    state = await submitAction(state, "REVEAL_STORY", 302, databases);
+    expect(state.mystery.revelations[1].interpretation).toContain("Pilo's verified memory");
+    state = await submitAction(state, "TRAVEL", 5, databases);
+    state = await submitAction(state, "MAKE_DECISION", 1, databases);
+    state = await submitAction(state, "COMPLETE_OBJECTIVE", 203, databases);
+
+    expect(state.mystery).toMatchObject({
+      status: "COMPLETED",
+      outcome: "PUBLIC_DISCLOSURE",
+      route: "WITNESS_ACCOUNT",
+    });
+    expect(state.quest.status).toBe("available");
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("reaches and reads the evidence-backed public ending without stopping sandbox play", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    expect((await runPlayerSql(
+      "SELECT ending_id FROM available_mystery_endings",
+      state,
+      databases,
+    )).result[0].values).toEqual([]);
+    await expect(runPlayerSql(
+      "SELECT * FROM mystery_ending_catalog",
+      state,
+      databases,
+    )).rejects.toThrow("no such table");
+
+    state = await buildFullyRevealedPrivateMystery(databases);
+    const available = await runPlayerSql(
+      "SELECT ending_id, choice_label FROM available_mystery_endings ORDER BY ending_id",
+      state,
+      databases,
+    );
+    expect(available.result[0].values).toEqual([
+      [401, "Present the corroborated account publicly"],
+      [402, "Resolve the verified account privately"],
+    ]);
+
+    const previousNikoTrust = state.relationships.find((entry) => entry.residentId === 18).trust;
+    state = await submitAction(state, "CHOOSE_ENDING", 401, databases);
+    expect(state.mystery.ending).toMatchObject({
+      status: "REACHED",
+      endingId: 401,
+      finalChoiceId: 401,
+      snapshot: {
+        evidence: expect.arrayContaining([expect.objectContaining({ evidenceId: 107 })]),
+        revelationIds: [301, 302, 303],
+      },
+    });
+    expect(state.relationships.find((entry) => entry.residentId === 18).trust)
+      .toBeGreaterThan(previousNikoTrust);
+    expect(state.socialHistory.some((entry) =>
+      entry.actionType === "ENDING_DECISION" && entry.outcome === "ENDING_401")).toBe(true);
+    expect(validateSave(state)).toBe(true);
+    await expect(submitAction(state, "CHOOSE_ENDING", 402, databases))
+      .rejects.toThrow("not available");
+
+    const reached = await runPlayerSql(
+      "SELECT ending_id, title, outcome, status FROM my_mystery_ending",
+      state,
+      databases,
+    );
+    expect(reached.result[0].values).toEqual([[401, "The Truth Revealed", "PUBLIC_CORRECTION", "REACHED"]]);
+    expect((await runPlayerSql(
+      "SELECT ending_id FROM available_mystery_endings",
+      state,
+      databases,
+    )).result[0].values).toEqual([]);
+    await expect(runPlayerSql(
+      "UPDATE my_mystery_ending SET status = 'VIEWED'",
+      state,
+      databases,
+    )).rejects.toThrow("Only SELECT");
+    await expect(submitAction(state, "VIEW_EPILOGUE", 402, databases))
+      .rejects.toThrow("unread epilogue");
+
+    state = await submitAction(state, "VIEW_EPILOGUE", 401, databases);
+    expect(state.mystery.ending.status).toBe("VIEWED");
+    expect(state.mystery.ending.epilogueText).toContain("Selya's note");
+    expect(state.mystery.ending.epilogueText).toContain("Evidence recorded at the ending");
+    const epilogue = await runPlayerSql(
+      "SELECT epilogue FROM my_mystery_epilogue",
+      state,
+      databases,
+    );
+    expect(epilogue.result[0].values[0][0]).toBe(state.mystery.ending.epilogueText);
+    expect(validateSave(state)).toBe(true);
+
+    const reaction = await submitAction(state, "TALK", 18, databases);
+    expect(reaction.conversationHistory.at(-1).message).toContain("public register now separates");
+    state = await submitAction(reaction, "TRAVEL", 2, databases);
+    state = await submitAction(state, "BUY_ITEM", 1, databases);
+    expect(state.inventory.some((entry) => entry.quantity > 0)).toBe(true);
+    expect(state.mystery.ending.status).toBe("VIEWED");
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("offers the quiet resolution from the same verified journey and records its distinct outcome", async () => {
+    const databases = createDatabases();
+    let state = await buildFullyRevealedPrivateMystery(databases);
+    state = await submitAction(state, "CHOOSE_ENDING", 402, databases);
+    expect(state.mystery.ending).toMatchObject({
+      status: "REACHED",
+      endingId: 402,
+    });
+    expect(state.socialHistory.some((entry) =>
+      entry.actionType === "ENDING_DECISION" && entry.outcome === "ENDING_402")).toBe(true);
+    const ending = await runPlayerSql(
+      "SELECT title, outcome, consequences FROM my_mystery_ending",
+      state,
+      databases,
+    );
+    expect(ending.result[0].values).toEqual([[
+      "The Quiet Resolution",
+      "PRIVATE_CORRECTION",
+      expect.stringContaining("control over their private account"),
+    ]]);
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("reaches the public ending through the verified witness route and delayed trust repair", async () => {
+    const databases = createDatabases();
+    let state = await submitActions(createInitialGameState(), [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["START_MYSTERY", 3],
+      ["INVESTIGATE", 101],
+      ["EXAMINE_EVIDENCE", 101],
+      ["COMPLETE_OBJECTIVE", 201],
+      ["INVESTIGATE", 107],
+      ["EXAMINE_EVIDENCE", 107],
+      ["REVEAL_STORY", 301],
+      ["TRAVEL", 2],
+      ["TRAVEL", 1],
+      ["SLEEP", 1],
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TRAVEL", 9],
+      ["TALK", 10],
+      ["LISTEN_GOSSIP", 7],
+      ["TRAVEL", 8],
+      ["TRAVEL", 5],
+      ["TALK", 11],
+      ["VERIFY_RUMOR", 7],
+      ["COMPLETE_OBJECTIVE", 202],
+      ["TRAVEL", 3],
+      ["CONNECT_EVIDENCE", 3],
+      ["REVEAL_STORY", 302],
+      ["TRAVEL", 5],
+      ["MAKE_DECISION", 1],
+      ["COMPLETE_OBJECTIVE", 203],
+      ["TRAVEL", 3],
+      ["TRAVEL", 2],
+      ["TRAVEL", 1],
+    ], databases);
+    state = advanceToNextMorning(state);
+    state = await submitActions(state, [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["REPAIR_TRUST", 18],
+      ["REVEAL_STORY", 303],
+      ["CHOOSE_ENDING", 401],
+    ], databases);
+
+    expect(state.mystery.route).toBe("WITNESS_ACCOUNT");
+    expect(state.mystery.ending).toMatchObject({
+      status: "REACHED",
+      endingId: 401,
+      snapshot: {
+        evidence: expect.arrayContaining([expect.objectContaining({ evidenceId: 106 })]),
+        revelationIds: [301, 302, 303],
+      },
+    });
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("records a plausible wrong conclusion and allows later evidence to challenge it", async () => {
+    const databases = createDatabases();
+    let state = await submitActions(createInitialGameState(), [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["START_MYSTERY", 3],
+      ["INVESTIGATE", 101],
+      ["EXAMINE_EVIDENCE", 101],
+      ["COMPLETE_OBJECTIVE", 201],
+      ["TRAVEL", 5],
+      ["TRAVEL", 6],
+      ["TRAVEL", 1],
+      ["TRAVEL", 11],
+      ["INVESTIGATE", 102],
+      ["EXAMINE_EVIDENCE", 102],
+      ["COMPLETE_OBJECTIVE", 202],
+      ["TRAVEL", 1],
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["CONNECT_EVIDENCE", 1],
+      ["TRAVEL", 5],
+      ["MAKE_DECISION", 1],
+      ["COMPLETE_OBJECTIVE", 203],
+    ], databases);
+    const choices = await runPlayerSql(
+      "SELECT ending_id FROM available_mystery_endings ORDER BY ending_id",
+      state,
+      databases,
+    );
+    expect(choices.result[0].values).toEqual([[403], [404]]);
+
+    state = await submitAction(state, "CHOOSE_ENDING", 403, databases);
+    state = await submitAction(state, "VIEW_EPILOGUE", 403, databases);
+    expect(state.mystery.ending.epilogueText).toContain("did not prove who prepared the copy");
+    expect(state.mystery.ending.epilogueText).not.toContain("Niko's initials");
+    const endingSnapshot = state.mystery.ending.snapshot;
+    state = await submitActions(state, [
+      ["TRAVEL", 3],
+      ["INVESTIGATE", 107],
+      ["EXAMINE_EVIDENCE", 107],
+    ], databases);
+    expect(state.mystery.ending.snapshot).toEqual(endingSnapshot);
+    expect(state.mystery.evidence.some((entry) => entry.evidenceId === 107)).toBe(true);
+    expect((await runPlayerSql(
+      "SELECT revelation_id FROM available_mystery_revelation_leads",
+      state,
+      databases,
+    )).result[0].values).toContainEqual([301]);
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("allows an unfinished ending early and keeps optional evidence and sandbox actions available", async () => {
+    const databases = createDatabases();
+    let state = await submitActions(createInitialGameState(), [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["START_MYSTERY", 3],
+    ], databases);
+    const decisions = await runPlayerSql(
+      "SELECT ending_id, choice_label FROM available_mystery_endings",
+      state,
+      databases,
+    );
+    expect(decisions.result[0].values).toEqual([[404, "Set the investigation aside"]]);
+    state = await submitAction(state, "CHOOSE_ENDING", 404, databases);
+    expect(state.mystery.ending.status).toBe("REACHED");
+    expect(validateSave(state)).toBe(true);
+    state = await submitAction(state, "TRAVEL", 2, databases);
+    state = await submitAction(state, "BUY_ITEM", 1, databases);
+    expect(state.inventory.some((entry) => entry.quantity > 0)).toBe(true);
+    expect(state.mystery.ending.endingId).toBe(404);
+  });
+
   it("rejects distant residents and dialogue options from another conversation", () => {
     const state = createInitialGameState();
     expect(() => resolveAction("TALK", 1, state)).toThrow("at Sari-Sari Store right now");
@@ -1568,6 +2974,103 @@ describe("game action validation", () => {
     expect(state.gossipDiscoveries[0].status).toBe("verified");
   });
 
+  it("calculates centralized location danger from period, shelter, weather, and hiding", () => {
+    expect(getDangerStatus(1, 1260, "STORMY").dangerLevel).toBe("SAFE");
+    expect(getDangerStatus(5, 1260, "SUNNY").dangerLevel).toBe("LOW");
+    expect(getDangerStatus(11, 1260, "SUNNY").dangerLevel).toBe("HIGH");
+    expect(getDangerStatus(11, 1260, "STORMY").dangerLevel).toBe("HIGH");
+    expect(getDangerStatus(11, 1260, "STORMY", true)).toMatchObject({
+      dangerLevel: "MODERATE",
+      hidingAvailable: true,
+      safeToEnter: true,
+    });
+    expect(getDangerStatus(4, 1260, "SUNNY").hidingAvailable).toBe(false);
+  });
+
+  it("triggers deterministic nighttime encounters and validates hide/leave exposure outcomes", () => {
+    let daytime = createInitialGameState();
+    daytime.character.locationId = 1;
+    daytime = resolveAction("TRAVEL", 11, daytime).state;
+    expect(daytime.safety.activeEncounter).toBeNull();
+
+    let state = createInitialGameState();
+    state.minutes = 1260;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    state = resolveAction("TRAVEL", 11, state).state;
+    expect(state.safety.activeEncounter).toMatchObject({
+      locationId: 11,
+      type: "SUSPICIOUS_ACTIVITY",
+      startedDay: 1,
+    });
+    expect(state.safety.encounterHistory).toHaveLength(1);
+    expect(() => resolveAction("HIDE", 5, state)).toThrow("current location");
+
+    state = resolveAction("HIDE", 11, state).state;
+    expect(state.safety).toMatchObject({ isHiding: true, hidingLocationId: 11 });
+    expect(getDangerStatus(11, state.minutes, state.weather, true).dangerLevel).toBe("MODERATE");
+    expect(() => resolveAction("HIDE", 11, state)).toThrow("already hiding");
+    state = resolveAction("STOP_HIDING", 11, state).state;
+    expect(state.safety).toMatchObject({ isHiding: false, hidingLocationId: null });
+    expect(() => resolveAction("STOP_HIDING", 11, state)).toThrow("not hiding");
+
+    state.inventory = [{ item_name: "Bread", quantity: 8, product_id: 4 }];
+    const energyBeforeEncounter = state.character.energy;
+    for (let index = 0; index < 6; index += 1) {
+      state.character.hunger = 50;
+      state = resolveAction("EAT_ITEM", 4, state).state;
+    }
+    expect(state.safety.activeEncounter).toBeNull();
+    expect(state.safety.encounterHistory[0]).toMatchObject({ outcome: "exposed" });
+    expect(state.character.energy).toBe(energyBeforeEncounter - 3);
+    expect(state.safety.encounterHistory[0].endedMinutes).toBeDefined();
+  });
+
+  it("lets a hidden character safely wait out a deterministic encounter", () => {
+    let state = createInitialGameState();
+    state.minutes = 1260;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    state = resolveAction("TRAVEL", 11, state).state;
+    const energyBeforeEncounter = state.character.energy;
+    state = resolveAction("HIDE", 11, state).state;
+    state.inventory = [{ item_name: "Bread", quantity: 8, product_id: 4 }];
+    for (let index = 0; index < 6; index += 1) {
+      state.character.hunger = 50;
+      state = resolveAction("EAT_ITEM", 4, state).state;
+    }
+    expect(state.safety.activeEncounter).toBeNull();
+    expect(state.safety.encounterHistory[0]).toMatchObject({ outcome: "avoided" });
+    expect(state.character.energy).toBe(energyBeforeEncounter);
+    expect(state.safety.isHiding).toBe(true);
+  });
+
+  it("exposes safe SQL danger projections and prevents repeat encounters in one location-day", async () => {
+    let state = createInitialGameState();
+    state.minutes = 1260;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    state = resolveAction("TRAVEL", 11, state).state;
+    const databases = createDatabases(state);
+    const safety = await runPlayerSql(
+      "SELECT location_name, danger_level, hiding_available FROM location_safety WHERE location_id = 11",
+      state,
+      databases,
+    );
+    expect(safety.result[0].values).toEqual([["Riverside", "HIGH", 1]]);
+    const encounterRows = await runPlayerSql("SELECT title FROM encounter_status", state, databases);
+    expect(encounterRows.result[0].values).toEqual([["Unfamiliar figures nearby"]]);
+    await expect(runPlayerSql("SELECT * FROM player_safety", state, databases))
+      .rejects.toThrow("no such table");
+    await expect(runPlayerSql(
+      "INSERT INTO player_actions (action_type, target_id) VALUES ('HIDE', 5)",
+      state,
+      databases,
+    )).rejects.toThrow("current location");
+
+    state = resolveAction("TRAVEL", 12, state).state;
+    state = resolveAction("TRAVEL", 11, state).state;
+    expect(state.safety.encounterHistory).toHaveLength(1);
+    expect(state.safety.activeEncounter).toBeNull();
+  });
+
   it("validates job acceptance, workplace, active employment, and leaving", () => {
     let state = createInitialGameState();
     expect(() => resolveAction("ACCEPT_JOB", 1, state)).toThrow("Accept Market Helper at its workplace");
@@ -1652,6 +3155,259 @@ describe("game action validation", () => {
   });
 });
 
+describe("Phase 3.5 SQL activities", () => {
+  it("fishes only at the Riverside, obeys weather and daily limits, and records deterministic costs", async () => {
+    let state = createInitialGameState({ seed: 0 });
+    const databases = createDatabases(state);
+    await expect(submitAction(state, "FISH", 11, databases)).rejects.toThrow("only fish at the Riverside");
+    state = await submitAction(state, "TRAVEL", 11, databases);
+    const spot = await runPlayerSql(
+      "SELECT is_current_location, is_available FROM available_fishing_spots WHERE spot_id = 11",
+      state,
+      databases,
+    );
+    expect(spot.result[0].values).toEqual([[1, 1]]);
+
+    state = await submitAction(state, "FISH", 11, databases);
+    expect(state.fishingHistory[0]).toMatchObject({
+      locationId: 11,
+      startDay: 1,
+      startMinutes: 500,
+      weatherId: "SUNNY",
+      outcome: "CAUGHT",
+    });
+    expect(state.character.energy).toBe(87);
+    expect(state.minutes).toBe(530);
+    expect(state.inventory).toContainEqual({
+      item_name: "Fresh Fish",
+      quantity: 1,
+      product_id: null,
+    });
+    expect(databases.privateDb.exec("SELECT outcome FROM fishing_history")[0].values)
+      .toEqual([["CAUGHT"]]);
+    expect((await runPlayerSql(
+      "SELECT outcome FROM my_fishing_history",
+      state,
+      databases,
+    )).result[0].values).toEqual([["CAUGHT"]]);
+    await expect(runPlayerSql(
+      "UPDATE my_fishing_history SET outcome = 'CAUGHT'",
+      state,
+      databases,
+    )).rejects.toThrow("Only SELECT");
+    state = await submitAction(state, "FISH", 11, databases);
+    state = await submitAction(state, "FISH", 11, databases);
+    await expect(submitAction(state, "FISH", 11, databases))
+      .rejects.toThrow("limit of 3");
+    expect(state.fishingHistory).toHaveLength(3);
+    expect(validateSave(state)).toBe(true);
+
+    const rainyState = {
+      ...createInitialGameState({ seed: 0 }),
+      day: 2,
+      minutes: 720,
+      weather: "RAINY",
+      character: { ...createInitialGameState({ seed: 0 }).character, locationId: 11 },
+    };
+    const rainyDatabases = createDatabases(rainyState);
+    await expect(submitAction(rainyState, "FISH", 11, rainyDatabases))
+      .rejects.toThrow("paused during rain");
+
+    let failedCatch = createInitialGameState({ seed: 2 });
+    const failedCatchDatabases = createDatabases(failedCatch);
+    failedCatch = await submitAction(failedCatch, "TRAVEL", 11, failedCatchDatabases);
+    failedCatch = await submitAction(failedCatch, "FISH", 11, failedCatchDatabases);
+    expect(failedCatch.fishingHistory[0].outcome).toBe("NO_CATCH");
+    expect(failedCatch.inventory).toEqual([]);
+    expect(failedCatch.character.health).toBe(100);
+    expect(failedCatch.character.energy).toBe(87);
+    expect(validateSave(failedCatch)).toBe(true);
+  });
+
+  it("cooks and eats a recipe through SQL, rejects missing ingredients, and rolls back failed commits", async () => {
+    let state = createInitialGameState();
+    const wrongLocation = {
+      ...state,
+      character: { ...state.character, locationId: 2 },
+    };
+    expect(() => resolveAction("COOK", 1, wrongLocation)).toThrow("only cook");
+    state = await submitActions(state, [
+      ["TRAVEL", 2],
+      ["BUY_ITEM", 3],
+      ["TRAVEL", 1],
+    ], createDatabases(state));
+    const databases = createDatabases(state);
+    const recipes = await runPlayerSql(
+      "SELECT recipe_id, output_name FROM available_recipes ORDER BY recipe_id",
+      state,
+      databases,
+    );
+    expect(recipes.result[0].values).toEqual([
+      [1, "Cooked Fish"],
+      [2, "Rice Meal"],
+      [3, "Fish and Rice Meal"],
+    ]);
+
+    databases.privateDb.run(`CREATE TRIGGER reject_cooking
+      BEFORE INSERT ON cooking_history
+      BEGIN SELECT RAISE(ABORT, 'test cooking failure'); END;`);
+    const failedCooking = submitAction(state, "COOK", 2, databases);
+    await expect(failedCooking).rejects.toThrow("no changes were saved");
+    await expect(failedCooking).rejects.not.toThrow("test cooking failure");
+    expect(state.inventory).toContainEqual({
+      item_name: "Rice (1 kg)",
+      quantity: 1,
+      product_id: 3,
+    });
+    expect(databases.privateDb.exec("SELECT item_name, quantity FROM inventory")[0].values)
+      .toEqual([["Rice (1 kg)", 1]]);
+    expect(databases.queryDb.exec("SELECT item_name, quantity FROM inventory")[0].values)
+      .toEqual([["Rice (1 kg)", 1]]);
+    databases.privateDb.run("DROP TRIGGER reject_cooking");
+
+    state = await submitAction(state, "COOK", 2, databases);
+    expect(state.inventory).toContainEqual({
+      item_name: "Rice Meal",
+      quantity: 1,
+      product_id: null,
+    });
+    expect(state.cookingHistory[0].outputName).toBe("Rice Meal");
+    expect(state.character.energy).toBe(85);
+    state = await submitAction(state, "EAT_ITEM", 7, databases);
+    expect(state.inventory).toEqual([]);
+    expect(state.foodConsumptions[0].productId).toBe(7);
+    expect(state.character.hunger).toBe(0);
+    expect(validateSave(state)).toBe(true);
+
+    const missingState = createInitialGameState();
+    await expect(submitAction(missingState, "COOK", 1, createDatabases(missingState)))
+      .rejects.toThrow("Fresh Fish");
+  });
+
+  it("cooks the combined fish-and-rice recipe and consumes both ingredients exactly once", async () => {
+    let state = createInitialGameState({ seed: 0 });
+    const databases = createDatabases(state);
+    state = await submitActions(state, [
+      ["TRAVEL", 11],
+      ["FISH", 11],
+      ["TRAVEL", 1],
+      ["TRAVEL", 2],
+      ["BUY_ITEM", 3],
+      ["TRAVEL", 1],
+      ["COOK", 3],
+    ], databases);
+    expect(state.inventory).toEqual([{
+      item_name: "Fish and Rice Meal",
+      quantity: 1,
+      product_id: null,
+    }]);
+    expect(state.cookingHistory[0].recipeId).toBe(3);
+    state = await submitAction(state, "EAT_ITEM", 8, databases);
+    expect(state.inventory).toEqual([]);
+    expect(state.foodConsumptions[0].productId).toBe(8);
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("discovers, accepts, and completes an errand only with its item and available recipient", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    expect((await runPlayerSql("SELECT errand_id FROM available_errands", state, databases))
+      .result[0].values).toEqual([]);
+    await expect(runPlayerSql("SELECT * FROM errand_catalog", state, databases))
+      .rejects.toThrow("no such table");
+
+    state = await submitActions(state, [
+      ["TRAVEL", 2],
+      ["TALK", 1],
+    ], databases);
+    expect((await runPlayerSql(
+      "SELECT id, prompt FROM dialogue_options WHERE option_key = 'MARIA_ERRAND'",
+      state,
+      databases,
+    )).result[0].values).toEqual([[30, "Ask Maria if anyone needs a small delivery"]]);
+    state = await submitAction(state, "DIALOGUE", 30, databases);
+    expect(state.errands[0].status).toBe("AVAILABLE");
+    expect((await runPlayerSql(
+      "SELECT errand_id, status, required_item FROM available_errands",
+      state,
+      databases,
+    )).result[0].values).toEqual([[1, "AVAILABLE", "Bread"]]);
+
+    state = await submitAction(state, "ACCEPT_ERRAND", 1, databases);
+    await expect(submitAction(state, "COMPLETE_ERRAND", 1, databases))
+      .rejects.toThrow("Deliver Bread at Residential Area");
+    const afterHours = {
+      ...state,
+      minutes: 1100,
+      weather: getWeatherAt(state.day, 1100).id,
+      character: { ...state.character, locationId: 13 },
+    };
+    expect(() => resolveAction("COMPLETE_ERRAND", 1, afterHours))
+      .toThrow("intended recipient is not available");
+    state = await submitActions(state, [
+      ["TRAVEL", 1],
+      ["TRAVEL", 13],
+    ], databases);
+    await expect(submitAction(state, "COMPLETE_ERRAND", 1, databases))
+      .rejects.toThrow("Bring one Bread");
+    state = await submitActions(state, [
+      ["TRAVEL", 1],
+      ["TRAVEL", 2],
+      ["BUY_ITEM", 4],
+      ["TRAVEL", 1],
+      ["TRAVEL", 13],
+    ], databases);
+    const previousMoney = state.character.money;
+    state = await submitAction(state, "COMPLETE_ERRAND", 1, databases);
+    expect(state.errands[0]).toMatchObject({
+      status: "COMPLETED",
+      completionApplied: true,
+    });
+    expect(state.character.money).toBe(previousMoney + 15);
+    expect(state.inventory).toEqual([]);
+    expect(state.relationships.find((entry) => entry.residentId === 1).score).toBe(1);
+    expect(state.relationships.find((entry) => entry.residentId === 13).score).toBe(1);
+    expect((await runPlayerSql(
+      "SELECT event FROM my_errand_history WHERE errand_id = 1 ORDER BY event_id",
+      state,
+      databases,
+    )).result[0].values).toEqual([["DISCOVERED"], ["ACCEPTED"], ["COMPLETED"]]);
+    expect((await runPlayerSql(
+      "SELECT errand_id FROM available_errands",
+      state,
+      databases,
+    )).result[0].values).toEqual([]);
+    await expect(submitAction(state, "COMPLETE_ERRAND", 1, databases))
+      .rejects.toThrow("Accept this active errand");
+    expect(validateSave(state)).toBe(true);
+  });
+
+  it("supports Mang Isko's distinct water delivery and preserves activity state for a fresh life", async () => {
+    let state = createInitialGameState();
+    const databases = createDatabases(state);
+    state = await submitActions(state, [
+      ["TRAVEL", 2],
+      ["TRAVEL", 7],
+      ["TALK", 8],
+      ["DIALOGUE", 31],
+      ["ACCEPT_ERRAND", 2],
+      ["TRAVEL", 2],
+      ["BUY_ITEM", 1],
+      ["TRAVEL", 5],
+      ["COMPLETE_ERRAND", 2],
+    ], databases);
+    expect(state.errands[1].status).toBe("COMPLETED");
+    expect(state.character.money).toBe(503);
+    expect(validateSave(state)).toBe(true);
+    const newLife = createInitialGameState();
+    expect(newLife.fishingHistory).toEqual([]);
+    expect(newLife.cookingHistory).toEqual([]);
+    expect(newLife.errands.every((entry) => entry.status === "HIDDEN")).toBe(true);
+    expect(newLife.inventory).toEqual([]);
+    expect(newLife.character.money).toBe(500);
+  });
+});
+
 describe("protected SQLite state", () => {
   it("commits valid actions and leaves invalid actions untouched", () => {
     const databases = createDatabases();
@@ -1670,7 +3426,7 @@ describe("protected SQLite state", () => {
     const { privateDb } = createDatabases();
     const invalidState = createInitialGameState();
     invalidState.character.money = -1;
-    expect(() => syncProtectedDatabase(privateDb, invalidState)).toThrow("could not be committed");
+    expect(() => syncProtectedDatabase(privateDb, invalidState)).toThrow("could not be saved");
     expect(privateDb.exec("SELECT money FROM player_status")[0].values[0][0]).toBe(500);
     expect(privateDb.exec("SELECT COUNT(*) FROM player_actions")[0].values[0][0]).toBe(0);
   });
@@ -1685,7 +3441,7 @@ describe("protected SQLite state", () => {
       2,
       state,
       databases.queryDb,
-    )).toThrow("could not be committed");
+    )).toThrow("could not be saved");
     expect(databases.privateDb.exec("SELECT location_id FROM player_status")[0].values[0][0]).toBe(1);
     expect(databases.queryDb.exec("SELECT money, location_id FROM player_status")[0].values[0]).toEqual([500, 1]);
     expect(databases.queryDb.exec("PRAGMA query_only")[0].values[0][0]).toBe(1);

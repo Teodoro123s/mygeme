@@ -1,8 +1,13 @@
 import Phaser from "phaser";
 import { connections, locations, residents } from "../database/worldData.js";
-import { getResidentWorldStatus } from "../database/npcScheduleData.js";
+import {
+  getResidentWorldStatus,
+  hasResidentRoute,
+} from "../database/npcScheduleData.js";
 import { getWorldPeriod, getWorldPeriodLabel } from "../database/worldTime.js";
 import { getWeatherAt, getWeatherById } from "../database/weatherSystem.js";
+import { getLocationSafety, NIGHT_ENCOUNTERS } from "../database/dangerSystem.js";
+import { getActiveCommunityEvents } from "../database/communityEventSystem.js";
 
 const WEATHER_PARTICLE_TEXTURE = "barangay-rain-drop";
 
@@ -71,6 +76,7 @@ export class WorldScene extends Phaser.Scene {
     locations.forEach((location) => this.drawPlace(location));
     this.residentTooltips = [];
     this.residentSprites = [];
+    this.eventMarkers = new Map();
     residents.forEach((resident) => this.drawResident(resident));
     this.input.on("pointermove", (pointer) => this.updateResidentHover(pointer));
     this.input.on("pointerout", () => this.hideResidentTooltips());
@@ -93,6 +99,8 @@ export class WorldScene extends Phaser.Scene {
     this.ambientOverlay = this.add.rectangle(0, 0, 800, 550, 0xf2e5ad, 0)
       .setOrigin(0)
       .setDepth(1000);
+    this.nightLightOverlay = this.add.graphics().setDepth(1001);
+    this.drawNightLights();
     this.cloudCover = this.add.graphics().setDepth(900);
     this.drawCloudCover();
     this.wetGroundOverlay = this.add.rectangle(0, 0, 800, 550, 0x7897ad, 0)
@@ -101,6 +109,13 @@ export class WorldScene extends Phaser.Scene {
     this.lightningFlash = this.add.rectangle(0, 0, 800, 550, 0xe7efff, 0)
       .setOrigin(0)
       .setDepth(1200);
+    this.safetyIndicatorText = this.add.text(0, 0, "", {
+      fontFamily: "monospace",
+      fontSize: "8px",
+      color: "#f7e9c2",
+      backgroundColor: "#4b4134",
+      padding: { x: 5, y: 3 },
+    }).setOrigin(0.5).setDepth(1250).setVisible(false);
     this.rainEmitter = null;
     this.lightningTimer = null;
     this.currentWeather = null;
@@ -122,6 +137,21 @@ export class WorldScene extends Phaser.Scene {
       this.cloudCover.fillEllipse(x + 19, y - 13, 61, 29);
     });
     this.cloudCover.setVisible(false);
+  }
+
+  drawNightLights() {
+    this.nightLightOverlay.clear();
+    locations.filter((location) => getLocationSafety(location.id)?.illuminated)
+      .forEach((location) => {
+        const { x, y } = locationPosition(location.id);
+        this.nightLightOverlay.fillStyle(0xf2d28b, 0.035);
+        this.nightLightOverlay.fillCircle(x, y + 15, 44);
+        this.nightLightOverlay.fillStyle(0xf2d28b, 0.055);
+        this.nightLightOverlay.fillCircle(x, y + 15, 25);
+        this.nightLightOverlay.fillStyle(0xf2d28b, 0.075);
+        this.nightLightOverlay.fillCircle(x, y + 15, 12);
+      });
+    this.nightLightOverlay.setVisible(false);
   }
 
   createWeatherParticleTexture() {
@@ -353,6 +383,21 @@ export class WorldScene extends Phaser.Scene {
       graphics.lineTo(x + dx + 5, y + dy + 3);
       graphics.strokePath();
     });
+    graphics.lineStyle(2, 0x654e37, 1);
+    graphics.beginPath();
+    graphics.moveTo(x + 25, y + 3);
+    graphics.lineTo(x + 42, y - 25);
+    graphics.lineTo(x + 52, y - 21);
+    graphics.strokePath();
+    graphics.lineStyle(1, 0x654e37, 0.9);
+    graphics.beginPath();
+    graphics.moveTo(x + 42, y - 25);
+    graphics.lineTo(x + 51, y + 13);
+    graphics.strokePath();
+    graphics.fillStyle(0xd57854, 1);
+    graphics.fillCircle(x + 51, y + 15, 3);
+    graphics.lineStyle(1, 0xc3e0d4, 0.8);
+    graphics.strokeEllipse(x + 52, y + 20, 17, 5);
     this.add.text(x, y + 60, location.name, this.labelStyle()).setOrigin(0.5).setDepth(50);
   }
 
@@ -511,37 +556,124 @@ export class WorldScene extends Phaser.Scene {
       backgroundColor: "#354b3c",
       padding: { x: 6, y: 4 },
     }).setOrigin(0.5).setVisible(false).setDepth(60);
+    const shelterMarker = this.add.circle(14, -27, 4, 0x78a9ad)
+      .setStrokeStyle(1, 0x364b47)
+      .setVisible(false);
+    npc.add(shelterMarker);
     this.residentTooltips.push(tooltip);
-    this.residentSprites.push({ resident, npc, tooltip });
+    this.residentSprites.push({
+      resident,
+      npc,
+      tooltip,
+      shelterMarker,
+      locationId: resident.usual_location_id,
+    });
   }
 
   updateWorld(state) {
     if (!this.ambientOverlay || !this.worldLabel) return;
     this.worldMinutes = state.minutes;
+    this.worldState = state;
     const weather = getWeatherById(state.weather) ?? getWeatherAt(state.day, state.minutes);
     this.worldLabel.setText(`PUROK SAN ISIDRO  ·  ${getWorldPeriodLabel(state.minutes).toUpperCase()}  ·  ${weather.displayName.toUpperCase()}`);
     this.updateAmbientLighting(getWorldPeriod(state.minutes), weather.id);
+    this.nightLightOverlay.setVisible(getWorldPeriod(state.minutes) === "night");
     this.updateWeatherVisuals(weather.id);
+    this.updateSafetyVisuals(state);
+    this.updateEventVisuals(state);
 
     const residentsByLocation = new Map();
     const presenceByResident = new Map();
     residents.forEach((resident) => {
-      const presence = getResidentWorldStatus(resident.id, state.minutes);
+      const presence = getResidentWorldStatus(resident.id, state.minutes, state);
       presenceByResident.set(resident.id, presence);
       const group = residentsByLocation.get(presence.locationId) ?? [];
       group.push(resident);
       residentsByLocation.set(presence.locationId, group);
     });
-    this.residentSprites.forEach(({ resident, npc, tooltip }) => {
+    this.residentSprites.forEach((sprite) => {
+      const { resident, npc, tooltip, shelterMarker } = sprite;
       const presence = presenceByResident.get(resident.id);
       const place = locationPosition(presence.locationId);
       const residentsAtPlace = residentsByLocation.get(presence.locationId);
       const indexAtPlace = residentsAtPlace.findIndex((person) => person.id === resident.id);
       const [dx, dy] = residentOffset(indexAtPlace, residentsAtPlace.length);
-      npc.setPosition(place.x + dx, place.y + dy);
+      const target = { x: place.x + dx, y: place.y + dy };
+      npc.setData("locationId", presence.locationId);
+      if (sprite.locationId !== presence.locationId) {
+        this.tweens.killTweensOf(npc);
+        const urgentShelter = presence.environmentalState === "SHELTERING" &&
+          (state.weather === "STORMY" || presence.activity.includes("encounter"));
+        if (urgentShelter || !hasResidentRoute(sprite.locationId, presence.locationId)) {
+          npc.setPosition(target.x, target.y);
+        } else {
+          this.tweens.add({
+            targets: npc,
+            ...target,
+            duration: 480,
+            ease: "Sine.easeInOut",
+          });
+        }
+        sprite.locationId = presence.locationId;
+      } else if (!this.tweens.isTweening(npc)) {
+        npc.setPosition(target.x, target.y);
+      }
       npc.setDepth(place.y + 35);
+      shelterMarker.setVisible(presence.isSheltering);
+      shelterMarker.setFillStyle(
+        presence.activity.includes("encounter") ? 0xc07d61 : 0x78a9ad,
+      );
+      tooltip.setText(`${resident.name} · ${presence.environmentalState}`);
       tooltip.setVisible(false);
     });
+  }
+
+  updateSafetyVisuals(state) {
+    if (!this.player || !this.safetyIndicatorText) return;
+    const isHiding = state.safety.isHiding;
+    const encounter = state.safety.activeEncounter;
+    this.player.setScale(1, isHiding ? 0.72 : 1);
+    this.player.setAlpha(isHiding ? 0.68 : 1);
+    this.safetyIndicatorText
+      .setText(isHiding
+        ? encounter ? "HIDDEN · ALERT" : "HIDDEN"
+        : encounter
+          ? `! ${NIGHT_ENCOUNTERS.find((entry) => entry.type === encounter.type)?.title ?? "NEARBY"}`
+          : "")
+      .setColor(isHiding ? "#d9e3ca" : "#f7d29a")
+      .setVisible(isHiding || Boolean(encounter));
+    this.positionSafetyIndicator();
+  }
+
+  updateEventVisuals(state) {
+    const activeEvents = getActiveCommunityEvents(state);
+    const activeEventIds = new Set(activeEvents.map((event) => event.id));
+    activeEvents.forEach((event) => {
+      const place = locationPosition(event.locationId);
+      let marker = this.eventMarkers.get(event.id);
+      if (!marker) {
+        marker = this.add.text(place.x, place.y - 48, "", {
+          fontFamily: "monospace",
+          fontSize: "7px",
+          color: "#f4f0dd",
+          backgroundColor: "#3d6046",
+          padding: { x: 5, y: 3 },
+        }).setOrigin(0.5).setDepth(place.y + 45);
+        this.eventMarkers.set(event.id, marker);
+      }
+      marker
+        .setText(`EVENT · ${event.name.toUpperCase()}`)
+        .setPosition(place.x, place.y - 48)
+        .setVisible(true);
+    });
+    this.eventMarkers.forEach((marker, eventId) => {
+      if (!activeEventIds.has(eventId)) marker.setVisible(false);
+    });
+  }
+
+  positionSafetyIndicator() {
+    if (!this.safetyIndicatorText || !this.player) return;
+    this.safetyIndicatorText.setPosition(this.player.x, this.player.y - 44);
   }
 
   updateAmbientLighting(period, weatherId) {
@@ -567,7 +699,11 @@ export class WorldScene extends Phaser.Scene {
 
   updateResidentHover(pointer) {
     const target = this.residentSprites.find(({ resident, npc }) =>
-      getResidentWorldStatus(resident.id, this.worldMinutes ?? 480).locationId === this.playerLocationId &&
+      getResidentWorldStatus(
+        resident.id,
+        this.worldMinutes ?? 480,
+        this.worldState ?? {},
+      ).locationId === this.playerLocationId &&
       npc.getBounds().contains(pointer.worldX, pointer.worldY));
     this.residentTooltips.forEach((tooltip) => tooltip.setVisible(false));
     if (target) target.tooltip.setPosition(target.npc.x, target.npc.y - 42).setVisible(true);
@@ -588,6 +724,8 @@ export class WorldScene extends Phaser.Scene {
       y: destination.y + 54,
       duration: animate ? 550 : 0,
       ease: "Sine.easeInOut",
+      onUpdate: () => this.positionSafetyIndicator(),
+      onComplete: () => this.positionSafetyIndicator(),
     };
     if (animate) this.tweens.add(config);
     else {

@@ -1,48 +1,19 @@
 import { ILLNESS_TYPES } from "./medicalData.js";
 import { getWeatherAt } from "./weatherSystem.js";
+import { BALANCE } from "./balanceConfig.js";
 
-export const SURVIVAL_RULES = Object.freeze({
-  hungerPointsPerHour: 6,
-  severeHungerThreshold: 90,
-  hungerDamageIntervalMinutes: 120,
-  hungerDamage: 5,
-  severeExhaustionThreshold: 5,
-  exhaustionDamageIntervalMinutes: 120,
-  exhaustionDamage: 2,
-  healthWarningThreshold: 50,
-  hungerWarningThreshold: 75,
-  energyWarningThreshold: 25,
-  investigationMinimumEnergy: 10,
-  eatActionMinutes: 5,
-  sleepDurationMinutes: 480,
-  sleepEnergyRestore: 100,
-  sleepHealthRestore: 5,
-  sleepHealthRecoveryMaximumHunger: 80,
-  illnessTriggerMinutes: 240,
-  illnessDurationMinutes: 720,
-  illnessEnergyPenalty: 2,
-  illnessSleepEnergyCap: 80,
-});
+export const SURVIVAL_RULES = BALANCE.survival.rules;
 
-export const SLEEP_LOCATIONS = Object.freeze([
-  { locationId: 1, costPesos: 0, label: "home" },
-  { locationId: 15, costPesos: 30, label: "boarding house" },
-]);
+export const SLEEP_LOCATIONS = BALANCE.survival.sleepLocations;
 
 export function getSleepLocation(locationId) {
   return SLEEP_LOCATIONS.find((location) => location.locationId === locationId);
 }
 
-export const SURVIVAL_ACTIVITIES = Object.freeze({
-  travel: { energyCost: 5 },
-  talk: { energyCost: 1 },
-  quest: { energyCost: 0 },
-  dialogue: { energyCost: 1 },
-  investigation: { energyCost: 4 },
-  work: { energyCost: 20 },
-  eat: { energyCost: 0 },
-  sleep: { energyCost: 0 },
-});
+export const SURVIVAL_ACTIVITIES = Object.freeze(
+  Object.fromEntries(Object.entries(BALANCE.survival.activityEnergyCosts)
+    .map(([activity, energyCost]) => [activity, Object.freeze({ energyCost })])),
+);
 
 export function advanceSurvivalTime(state, durationMinutes, activity, { resting = false } = {}) {
   if (!Number.isInteger(durationMinutes) || durationMinutes < 0) {

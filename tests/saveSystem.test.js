@@ -16,6 +16,8 @@ import {
   validateSave,
 } from "../src/systems/saveSystem.js";
 import { getWeatherAt } from "../src/database/weatherSystem.js";
+import { getResidentWorldStatus } from "../src/database/npcScheduleData.js";
+import { getWorldPeriod } from "../src/database/worldTime.js";
 
 async function clearSaveDatabase() {
   await new Promise((resolve, reject) => {
@@ -82,6 +84,48 @@ async function readRawSave() {
   });
 }
 
+function placeAtNextStoryWindow(state, locationId, periods, residentIds = []) {
+  const now = state.day * 1440 + state.minutes;
+  for (let day = state.day; day <= state.day + 28; day += 1) {
+    for (let minutes = 0; minutes < 1440; minutes += 15) {
+      if (day * 1440 + minutes < now || !periods.includes(getWorldPeriod(minutes))) continue;
+      const candidate = {
+        ...state,
+        day,
+        minutes,
+        weather: getWeatherAt(day, minutes).id,
+        activeConversation: null,
+        character: { ...state.character, locationId },
+      };
+      if (residentIds.some((residentId) => {
+        const status = getResidentWorldStatus(residentId, minutes, candidate);
+        return status.locationId !== locationId || !status.isAvailable;
+      })) continue;
+      return candidate;
+    }
+  }
+  throw new Error(`Could not find a valid story window at location ${locationId}.`);
+}
+
+function completePrivateCanopyStory() {
+  let state = createInitialGameState();
+  state = placeAtNextStoryWindow(state, 6, ["morning", "afternoon"], [7]);
+  state = resolveAction("TALK", 7, state).state;
+  state = resolveAction("LISTEN_GOSSIP", 12, state).state;
+  state = resolveAction("START_CHARACTER_STORY", 501, state).state;
+  state = placeAtNextStoryWindow(state, 2, ["morning", "afternoon"], [1]);
+  state = resolveAction("TALK", 1, state).state;
+  state = resolveAction("COMPLETE_CHARACTER_STORY_OBJECTIVE", 5101, state).state;
+  state = placeAtNextStoryWindow(state, 6, ["morning", "afternoon"]);
+  state = resolveAction("INVESTIGATE_CHARACTER_STORY_EVIDENCE", 5801, state).state;
+  state = resolveAction("EXAMINE_CHARACTER_STORY_EVIDENCE", 5801, state).state;
+  state = resolveAction("COMPLETE_CHARACTER_STORY_OBJECTIVE", 5102, state).state;
+  state = placeAtNextStoryWindow(state, 2, ["morning", "afternoon"], [1]);
+  state = resolveAction("TALK", 1, state).state;
+  state = resolveAction("MAKE_CHARACTER_STORY_DECISION", 5501, state).state;
+  return resolveAction("COMPLETE_CHARACTER_STORY", 501, state).state;
+}
+
 describe("IndexedDB save system", () => {
   beforeEach(async () => {
     await clearSaveDatabase();
@@ -95,6 +139,139 @@ describe("IndexedDB save system", () => {
     expect(await loadGame()).toEqual(state);
     expect(validateSave(state)).toBe(true);
     expect(validateSave({ ...state, character: { ...state.character, health: 101 } })).toBe(false);
+  });
+
+  it("persists activity histories through refresh and archives them without new-life inheritance", async () => {
+    let state = createInitialGameState({ seed: 0 });
+    state = resolveAction("TRAVEL", 11, state).state;
+    state = resolveAction("FISH", 11, state).state;
+    state = resolveAction("TRAVEL", 1, state).state;
+    state = resolveAction("COOK", 1, state).state;
+    state = resolveAction("TRAVEL", 2, state).state;
+    state = resolveAction("TALK", 1, state).state;
+    state = resolveAction("DIALOGUE", 30, state).state;
+    state = resolveAction("BUY_ITEM", 4, state).state;
+    state = resolveAction("ACCEPT_ERRAND", 1, state).state;
+    state = resolveAction("TRAVEL", 1, state).state;
+    state = resolveAction("TRAVEL", 13, state).state;
+    state = resolveAction("COMPLETE_ERRAND", 1, state).state;
+    expect(validateSave(state)).toBe(true);
+
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+    await archiveAndStartNewGame(state);
+    const [archive] = await listArchivedLives();
+    expect(archive.state.fishingHistory).toEqual(state.fishingHistory);
+    expect(archive.state.cookingHistory).toEqual(state.cookingHistory);
+    expect(archive.state.errands[0].status).toBe("COMPLETED");
+    expect(archive.state.errands[0].history.map((entry) => entry.event))
+      .toEqual(["DISCOVERED", "ACCEPTED", "COMPLETED"]);
+
+    const freshLife = createInitialGameState({ seed: 2 });
+    expect(freshLife.fishingHistory).toEqual([]);
+    expect(freshLife.cookingHistory).toEqual([]);
+    expect(freshLife.errands.every((entry) => entry.status === "HIDDEN")).toBe(true);
+    expect(freshLife.inventory).toEqual([]);
+    expect(freshLife.character.money).toBe(500);
+  });
+
+  it("migrates version fifteen saves with fresh per-life activity records", async () => {
+    const legacy = createInitialGameState({ seed: 42 });
+    delete legacy.fishingHistory;
+    delete legacy.cookingHistory;
+    delete legacy.errands;
+    await writeRawSave({ id: "active", version: 15, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored.fishingHistory).toEqual([]);
+    expect(restored.cookingHistory).toEqual([]);
+    expect(restored.errands.every((entry) => entry.status === "HIDDEN")).toBe(true);
+    expect(validateSave(restored)).toBe(true);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+  });
+
+  it("creates distinct seeded lives with balanced backgrounds and no inherited progress", async () => {
+    const lives = [1, 2, 3, 4].map((backgroundId) => {
+      const state = createInitialGameState({ seed: 100 + backgroundId });
+      return resolveAction("CHOOSE_BACKGROUND", backgroundId, state).state;
+    });
+
+    expect(new Set(lives.map((state) => state.life.id)).size).toBe(4);
+    for (const [index, state] of lives.entries()) {
+      expect(validateSave(state)).toBe(true);
+      expect(state).toMatchObject({
+        life: { backgroundId: index + 1, backgroundSelectionOpen: false },
+        character: { health: 100, hunger: 0, energy: 100, money: 500, locationId: 1 },
+        quest: { status: "available", stage: 0 },
+        inventory: [],
+        discoveries: { residentIds: [], clueIds: [] },
+        gossipDiscoveries: [],
+        eventHistory: [],
+        socialHistory: [],
+      });
+    }
+    expect(lives[1].relationships.find((entry) => entry.residentId === 1))
+      .toMatchObject({ score: 4, trust: 0 });
+    expect(lives[0].relationships.find((entry) => entry.residentId === 1))
+      .toMatchObject({ score: 0, trust: 0 });
+
+    const sameSeed = resolveAction(
+      "CHOOSE_BACKGROUND",
+      2,
+      createInitialGameState({ seed: 102 }),
+    ).state;
+    expect(sameSeed.life.communityFocusEventId).toBe(lives[1].life.communityFocusEventId);
+    expect(sameSeed.life.openingContactId).toBe(lives[1].life.openingContactId);
+    expect(createInitialGameState({ seed: 101 }).life.communityFocusEventId)
+      .not.toBe(createInitialGameState({ seed: 100 }).life.communityFocusEventId);
+
+    await saveGame(lives[0]);
+    await archiveAndStartNewGame(lives[0]);
+    await saveGame(lives[2]);
+    await archiveAndStartNewGame(lives[2]);
+    const archived = await listArchivedLives();
+    expect(archived.map((entry) => entry.characterId)).toEqual(expect.arrayContaining([
+      lives[0].life.id,
+      lives[2].life.id,
+    ]));
+    const freshLife = createInitialGameState({ seed: 104 });
+    expect(freshLife.relationships.every((entry) => entry.score === 0 && entry.trust === 0)).toBe(true);
+    expect(freshLife.mystery.ending.status).toBe("LOCKED");
+    expect(freshLife.characterStories.arcs.every((entry) => entry.status === "HIDDEN")).toBe(true);
+  });
+
+  it("migrates version fourteen saves into identified lives without reopening background selection", async () => {
+    const legacy = createInitialGameState({ seed: 42 });
+    delete legacy.life;
+    delete legacy.character.id;
+    await writeRawSave({ id: "active", version: 14, state: legacy });
+
+    const restored = await loadGame();
+    expect(validateSave(restored)).toBe(true);
+    expect(restored.character.id).toBe(restored.life.id);
+    expect(restored.life).toMatchObject({
+      backgroundId: 1,
+      backgroundSelectionOpen: false,
+      seed: expect.any(Number),
+    });
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+  });
+
+  it("recalculates deterministic NPC sheltering from the restored clock and weather", async () => {
+    const state = createInitialGameState();
+    state.day = 3;
+    state.minutes = 600;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    expect(getResidentWorldStatus(7, state.minutes, state).environmentalState)
+      .toBe("SHELTERING");
+
+    await saveGame(state);
+    const restored = await loadGame();
+    expect(getResidentWorldStatus(7, restored.minutes, restored)).toMatchObject({
+      locationId: 6,
+      environmentalState: "SHELTERING",
+      isActivityAvailable: false,
+    });
   });
 
   it("rejects malformed survival history without throwing", () => {
@@ -143,6 +320,43 @@ describe("IndexedDB save system", () => {
     expect(await loadGame()).toEqual(freshLife);
   });
 
+  it("persists completed event rewards in archives without carrying them into a new life", async () => {
+    let state = createInitialGameState();
+    state.character.locationId = 6;
+    state.day = 6;
+    state.minutes = 480;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    state = resolveAction("JOIN_EVENT", 2, state).state;
+    state = resolveAction("PARTICIPATE_ACTIVITY", 201, state).state;
+    expect(validateSave(state)).toBe(true);
+
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+    await archiveAndStartNewGame(state);
+    const [archive] = await listArchivedLives();
+    expect(archive.state.eventHistory).toMatchObject([{
+      eventId: 2,
+      occurrenceDay: 6,
+      status: "COMPLETED",
+      moneyReward: 60,
+    }]);
+
+    const freshLife = createInitialGameState();
+    expect(freshLife.eventHistory).toEqual([]);
+    await saveGame(freshLife);
+    expect(await loadGame()).toEqual(freshLife);
+  });
+
+  it("upgrades version nine saves with empty community-event history", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.eventHistory;
+    await writeRawSave({ id: "active", version: 9, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored.eventHistory).toEqual([]);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+  });
+
   it("upgrades version seven saves with fresh social state", async () => {
     const legacy = createInitialGameState();
     delete legacy.relationships;
@@ -169,6 +383,46 @@ describe("IndexedDB save system", () => {
 
     await saveGame(state);
     expect(await loadGame()).toEqual(state);
+  });
+
+  it("persists an active nighttime encounter and archives it without transferring safety state", async () => {
+    let state = createInitialGameState();
+    state.minutes = 1260;
+    state.weather = getWeatherAt(state.day, state.minutes).id;
+    state = resolveAction("TRAVEL", 11, state).state;
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    expect(await loadGame()).toEqual(state);
+
+    await archiveAndStartNewGame(state);
+    const [archive] = await listArchivedLives();
+    expect(archive.state.safety.activeEncounter).toMatchObject({
+      locationId: 11,
+      type: "SUSPICIOUS_ACTIVITY",
+    });
+    expect(archive.state.safety.encounterHistory).toMatchObject([{ outcome: "active" }]);
+    const freshLife = createInitialGameState();
+    expect(freshLife.safety).toEqual({
+      isHiding: false,
+      hidingLocationId: null,
+      activeEncounter: null,
+      encounterHistory: [],
+    });
+  });
+
+  it("upgrades version eight saves with empty danger history", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.safety;
+    await writeRawSave({ id: "active", version: 8, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored.safety).toEqual({
+      isHiding: false,
+      hidingLocationId: null,
+      activeEncounter: null,
+      encounterHistory: [],
+    });
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
   });
 
   it("preserves existing saves when a conversation becomes stale under the new schedule", async () => {
@@ -405,8 +659,11 @@ describe("IndexedDB save system", () => {
     const history = await listArchivedLives();
     expect(history).toHaveLength(1);
     expect(history[0].state.day).toBe(4);
+    expect(history[0].outcome).toBe("retirement");
     expect(history[0].archiveVersion).toBe(ARCHIVE_FORMAT_VERSION);
     expect(await getArchivedLife(history[0].id)).toEqual(history[0]);
+    await archiveAndStartNewGame(oldLife);
+    expect(await listArchivedLives()).toHaveLength(1);
   });
 
   it("archives the exact deceased record and preserves earlier lives", async () => {
@@ -431,6 +688,7 @@ describe("IndexedDB save system", () => {
 
     await saveGame(state);
     await archiveDeadLife(deceased);
+    await archiveDeadLife(deceased);
     expect(await loadGame()).toBeNull();
     const archives = await listArchivedLives();
     expect(archives).toHaveLength(2);
@@ -448,9 +706,12 @@ describe("IndexedDB save system", () => {
     });
     expect(archives.find((record) => record.id !== deathRecord.id).state.day).toBe(3);
 
-    await saveGame(createInitialGameState());
+    const activeLife = createInitialGameState();
+    await saveGame(activeLife);
+    await archiveDeadLife(deceased);
+    expect(await loadGame()).toEqual(activeLife);
     await expect(archiveDeadLife(state)).rejects.toThrow("health reached zero");
-    expect(await loadGame()).toEqual(createInitialGameState());
+    expect(await loadGame()).toEqual(activeLife);
     expect(await listArchivedLives()).toHaveLength(2);
   });
 
@@ -610,6 +871,191 @@ describe("IndexedDB save system", () => {
     expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
   });
 
+  it("migrates version 10 saves with a fresh optional mystery state", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.mystery;
+    await writeRawSave({ id: "active", version: 10, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored.mystery).toMatchObject({
+      questId: 3,
+      status: "AVAILABLE",
+      outcome: null,
+      evidence: [],
+      decisions: [],
+    });
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+  });
+
+  it("migrates version 11 saves with empty Phase 3.1 narrative records", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.mystery.revelations;
+    delete legacy.mystery.delayedConsequences;
+    delete legacy.mystery.ending;
+    await writeRawSave({ id: "active", version: 11, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored.mystery).toMatchObject({
+      revelations: [],
+      delayedConsequences: [],
+      ending: { status: "LOCKED", endingId: null },
+    });
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+  });
+
+  it("migrates version 12 mystery saves with a fresh locked ending state", async () => {
+    const legacy = createInitialGameState();
+    delete legacy.mystery.ending;
+    await writeRawSave({ id: "active", version: 12, state: legacy });
+
+    const restored = await loadGame();
+    expect(restored.mystery.ending).toMatchObject({
+      status: "LOCKED",
+      endingId: null,
+      snapshot: null,
+    });
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+    expect(validateSave(restored)).toBe(true);
+  });
+
+  it("preserves investigation progress in an archive and starts a new life without inheriting it", async () => {
+    let state = createInitialGameState();
+    state = resolveAction("TRAVEL", 2, state).state;
+    state = resolveAction("TRAVEL", 3, state).state;
+    state = resolveAction("TALK", 18, state).state;
+    state = resolveAction("START_MYSTERY", 3, state).state;
+    state = resolveAction("INVESTIGATE", 101, state).state;
+    await saveGame(state);
+    await archiveAndStartNewGame(state);
+
+    const archived = (await listArchivedLives())[0];
+    const record = await getArchivedLife(archived.id);
+    expect(record.state.mystery).toMatchObject({
+      status: "ACTIVE",
+      revealedObjectiveIds: [201],
+      evidence: [expect.objectContaining({ evidenceId: 101, status: "DISCOVERED" })],
+    });
+    expect(record.state.relationships.find((entry) => entry.residentId === 18).trust).toBe(1);
+    expect(await loadGame()).toBeNull();
+    expect(createInitialGameState().mystery).toMatchObject({
+      status: "AVAILABLE",
+      evidence: [],
+      decisions: [],
+    });
+  });
+
+  it("persists discovered revelations in saves and archives without transferring them to a new life", async () => {
+    let state = createInitialGameState();
+    for (const [actionType, targetId] of [
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["TALK", 18],
+      ["START_MYSTERY", 3],
+      ["INVESTIGATE", 101],
+      ["EXAMINE_EVIDENCE", 101],
+      ["COMPLETE_OBJECTIVE", 201],
+      ["INVESTIGATE", 107],
+      ["EXAMINE_EVIDENCE", 107],
+      ["REVEAL_STORY", 301],
+      ["TRAVEL", 5],
+      ["TRAVEL", 6],
+      ["TRAVEL", 1],
+      ["TRAVEL", 11],
+      ["INVESTIGATE", 102],
+      ["EXAMINE_EVIDENCE", 102],
+      ["COMPLETE_OBJECTIVE", 202],
+      ["TRAVEL", 1],
+      ["TRAVEL", 2],
+      ["TRAVEL", 3],
+      ["CONNECT_EVIDENCE", 1],
+      ["REVEAL_STORY", 302],
+      ["TRAVEL", 5],
+      ["MAKE_DECISION", 1],
+      ["COMPLETE_OBJECTIVE", 203],
+    ]) {
+      state = resolveAction(actionType, targetId, state).state;
+    }
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+
+    const restored = await loadGame();
+    expect(restored.mystery.revelations).toMatchObject([
+      { revelationId: 301, relatedEvidenceIds: [101, 107] },
+      { revelationId: 302, interpretation: expect.stringContaining("ledger and physical marks") },
+    ]);
+    expect(restored.mystery.delayedConsequences).toMatchObject([{
+      consequenceId: "NIKO_GUARDED",
+      status: "PENDING",
+    }]);
+    await archiveAndStartNewGame(restored);
+
+    const archived = (await listArchivedLives())[0];
+    const archivedMystery = (await getArchivedLife(archived.id)).state.mystery;
+    expect(archivedMystery.revelations).toMatchObject([
+      { revelationId: 301 },
+      { revelationId: 302 },
+    ]);
+    expect(archivedMystery.delayedConsequences).toMatchObject([{
+      consequenceId: "NIKO_GUARDED",
+      status: "PENDING",
+    }]);
+    expect(createInitialGameState().mystery).toMatchObject({
+      revelations: [],
+      delayedConsequences: [],
+      decisions: [],
+      evidence: [],
+    });
+  });
+
+  it("saves, restores, and archives an ending while new lives start without its narrative state", async () => {
+    let state = createInitialGameState();
+    state = resolveAction("TRAVEL", 2, state).state;
+    state = resolveAction("TRAVEL", 3, state).state;
+    state = resolveAction("TALK", 18, state).state;
+    state = resolveAction("START_MYSTERY", 3, state).state;
+    state = resolveAction("CHOOSE_ENDING", 404, state).state;
+    state = resolveAction("VIEW_EPILOGUE", 404, state).state;
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+
+    const restored = await loadGame();
+    expect(restored.mystery.ending).toMatchObject({
+      status: "VIEWED",
+      endingId: 404,
+      finalChoiceId: 404,
+      epilogueText: expect.stringContaining("You set the inquiry aside"),
+    });
+    expect(() => resolveAction("VIEW_EPILOGUE", 404, restored))
+      .toThrow("There is no unread epilogue");
+    restored.character.health = 5;
+    restored.character.hunger = 90;
+    restored.survival.severeHungerMinutes = 119;
+    const deceased = resolveAction("TRAVEL", 2, restored).state;
+    expect(deceased.character.health).toBe(0);
+    expect(validateSave(deceased)).toBe(true);
+    await saveGame(restored);
+    await archiveDeadLife(deceased);
+
+    const [archive] = await listArchivedLives();
+    const archived = await getArchivedLife(archive.id);
+    expect(archived.state.mystery.ending).toMatchObject({
+      status: "VIEWED",
+      endingId: 404,
+      finalChoiceId: 404,
+    });
+    expect(await loadGame()).toBeNull();
+    expect(createInitialGameState().mystery).toMatchObject({
+      ending: {
+        status: "LOCKED",
+        endingId: null,
+        snapshot: null,
+      },
+      evidence: [],
+      revelations: [],
+      decisions: [],
+    });
+  });
+
   it("preserves discovery and conversation fields already present in a legacy record", async () => {
     let legacyState = createInitialGameState();
     legacyState = resolveAction("TRAVEL", 2, legacyState).state;
@@ -652,5 +1098,51 @@ describe("IndexedDB save system", () => {
       ...state,
       character: { ...state.character, money: 900 },
     })).toBe(false);
+  });
+
+  it("saves and archives optional-story outcomes without transferring them to a new life", async () => {
+    const state = completePrivateCanopyStory();
+    expect(validateSave(state)).toBe(true);
+    await saveGame(state);
+    const restored = await loadGame();
+    expect(restored.characterStories).toEqual(state.characterStories);
+    await archiveAndStartNewGame(restored);
+
+    const [archive] = await listArchivedLives();
+    const archived = await getArchivedLife(archive.id);
+    expect(archived.state.characterStories.arcs.find((arc) => arc.arcId === 501)).toMatchObject({
+      status: "COMPLETED",
+      decisionId: 5501,
+      outcome: "KEEP_PRIVATE",
+      completionApplied: true,
+    });
+    const fresh = createInitialGameState();
+    expect(fresh.characterStories.arcs.every((arc) => arc.status === "HIDDEN")).toBe(true);
+    expect(fresh.characterStories.arcs.every((arc) =>
+      arc.history.length === 0 && arc.evidence.length === 0)).toBe(true);
+    expect(fresh.relationships.every((relationship) =>
+      relationship.score === 0 && relationship.trust === 0)).toBe(true);
+  });
+
+  it("migrates version 13 saves with fresh arc state and preserves a previously heard gossip lead", async () => {
+    let legacy = createInitialGameState();
+    legacy.character.locationId = 14;
+    legacy.minutes = 1080;
+    legacy.weather = getWeatherAt(legacy.day, legacy.minutes).id;
+    legacy = resolveAction("TALK", 14, legacy).state;
+    legacy = resolveAction("LISTEN_GOSSIP", 3, legacy).state;
+    delete legacy.characterStories;
+    await writeRawSave({ id: "active", version: 13, state: legacy });
+
+    const migrated = await loadGame();
+    expect(migrated.characterStories.arcs.find((arc) => arc.arcId === 503)).toMatchObject({
+      status: "AVAILABLE",
+      discoveredDay: migrated.day,
+      history: [expect.objectContaining({ event: "DISCOVERED", targetId: 3 })],
+    });
+    expect(migrated.characterStories.arcs.filter((arc) => arc.arcId !== 503)
+      .every((arc) => arc.status === "HIDDEN")).toBe(true);
+    expect((await readRawSave()).version).toBe(SAVE_FORMAT_VERSION);
+    expect(validateSave(migrated)).toBe(true);
   });
 });

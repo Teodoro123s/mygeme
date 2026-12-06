@@ -2,6 +2,8 @@ import { restoreProtectedState } from "./actionProcessor.js";
 import { createInitialGameState } from "./gameState.js";
 import { initializeGameDatabase } from "./initialize.js";
 import { runPlayerSql } from "./queryEngine.js";
+import { listArchivedLives } from "../systems/archiveSystem.js";
+import { syncLegacyPublicDatabase } from "./legacySystem.js";
 
 let databases;
 let state;
@@ -12,10 +14,14 @@ self.addEventListener("message", async (event) => {
     if (type === "initialize") {
       if (databases) throw new Error("The SQL worker is already initialized.");
       const nextState = event.data.state ?? createInitialGameState();
-      await import("node-sql-parser");
+      await import("node-sql-parser/build/sqlite.js");
       const nextDatabases = await initializeGameDatabase();
       try {
         restoreProtectedState(nextDatabases.privateDb, nextState, nextDatabases.queryDb);
+        syncLegacyPublicDatabase(
+          nextDatabases.queryDb,
+          await listArchivedLives(),
+        );
       } catch (error) {
         nextDatabases.privateDb.close();
         nextDatabases.queryDb.close();

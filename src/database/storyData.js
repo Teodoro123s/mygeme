@@ -1,3 +1,5 @@
+import { BALANCE } from "./balanceConfig.js";
+
 export const dialogueOptions = [
   { id: 1, resident_id: 1, prompt: "Ask about the missing package", option_key: "MARIA_PACKAGE" },
   { id: 2, resident_id: 1, prompt: "Ask what she saw near the store", option_key: "MARIA_SIGHTING" },
@@ -42,13 +44,69 @@ export const dialogueOptions = [
     option_key: "BERTO_EVENING_ROUTES",
     availablePeriods: ["evening"],
   },
+  {
+    id: 24,
+    resident_id: 18,
+    prompt: "Ask Niko about the two notice dates",
+    option_key: "MYSTERY_NIKO_DATES",
+    requiresMysteryActive: true,
+  },
+  {
+    id: 25,
+    resident_id: 13,
+    prompt: "Ask Selya about the penciled correction",
+    option_key: "MYSTERY_SELYA_NOTE",
+    requiresMysteryActive: true,
+    requiresMysteryQuietLead: true,
+  },
+  {
+    id: 26,
+    resident_id: 3,
+    prompt: "Ask Ramon about the public account",
+    option_key: "MYSTERY_PUBLIC_RESPONSE",
+    requiresMysteryOutcome: "PUBLIC_DISCLOSURE",
+  },
+  {
+    id: 27,
+    resident_id: 13,
+    prompt: "Ask Selya about the private correction",
+    option_key: "MYSTERY_PRIVATE_RESPONSE",
+    requiresMysteryOutcome: "PRIVATE_REPAIR",
+  },
+  {
+    id: 28,
+    resident_id: 3,
+    prompt: "Ask Ramon what he left out about Selya's copy",
+    option_key: "MYSTERY_RAMON_ACCOUNT",
+    requiresMysteryGossipId: 10,
+  },
+  {
+    id: 29,
+    resident_id: 18,
+    prompt: "Ask Niko what happened after the correction",
+    option_key: "MYSTERY_NIKO_FOLLOWUP",
+    requiresMysteryRevelationId: 302,
+    requiresMysteryFollowup: true,
+  },
+  {
+    id: 30,
+    resident_id: 1,
+    prompt: "Ask Maria if anyone needs a small delivery",
+    option_key: "MARIA_ERRAND",
+  },
+  {
+    id: 31,
+    resident_id: 8,
+    prompt: "Ask Mang Isko if he needs a hand",
+    option_key: "ISKO_ERRAND",
+  },
 ];
 
 export const quest = {
   id: 1,
   title: "The Missing Package",
   description: "Help Aling Maria trace a package that disappeared from the neighborhood.",
-  reward_money: 100,
+  reward_money: BALANCE.quest.missingPackageRewardPesos,
   objectives: [
     "Accept Aling Maria's request at the sari-sari store",
     "Ask Aling Maria about the missing package",
@@ -57,7 +115,6 @@ export const quest = {
     "Investigate the delivery at the school",
   ],
 };
-
 export const storyText = {
   questAccepted: "Quest accepted: The Missing Package. Ask Aling Maria about it through a dialogue option.",
   mariaPackage: 'Aling Maria: "A tricycle carried the package toward the plaza. I found a muddy receipt there."',
@@ -82,6 +139,8 @@ export const storyText = {
     LIZA_TREATMENT: 'Nurse Liza: "Prolonged exhaustion can bring on a mild exhaustion fever. Rest helps, and I can treat you here. Check available_treatments before choosing a SQL action."',
     ROSA_MARKET: 'Rosa: "The public market opens early. You can inspect available_jobs for the Market Helper position."',
     ISKO_CARINDERIA: 'Mang Isko: "A good meal brings people together. For now, you can eat food from your inventory with EAT_ITEM."',
+    MARIA_ERRAND: 'Aling Maria: "Would you take a loaf of bread to Selya? She is helping a few neighbors today."',
+    ISKO_ERRAND: 'Mang Isko: "Jun is waiting at the plaza between routes. Could you bring him a bottle of water?"',
     NENA_FARM: 'Tiya Nena: "The fields are hiring. Inspect available_jobs for the Farm Worker position."',
     BERTO_TERMINAL: 'Berto: "Check location_connections before setting out, then use a TRAVEL action to follow the barangay roads."',
     PILO_RIVERSIDE: 'Mang Pilo: "The river marks the quiet edge of the barangay. Take care along the bank."',
@@ -95,5 +154,11 @@ export const storyText = {
     MARIA_PERSONAL_UPDATE: 'Aling Maria: "My nan taught me to mend useful things instead of throwing them away. Rosa is learning the same trick with her stall cover."',
     NENA_PERSONAL_UPDATE: 'Tiya Nena: "I save the strongest seed packets from each harvest. Someday I hope to teach Sam how to choose them."',
     BERTO_EVENING_ROUTES: 'Berto laughs: "Evening passengers always have a story. I listen, but I check before I believe."',
+    MYSTERY_NIKO_DATES: 'Niko says: "I noticed two dates in the notice copies. I did not know whether the change was a mistake, so I left the household names out of my notes."',
+    MYSTERY_SELYA_NOTE: 'Selya says: "I kept a small note about that correction. I wanted to be sure it did not expose a family that asked for help."',
+    MYSTERY_PUBLIC_RESPONSE: 'Ramon says: "The public account can name the night without listing any household. People deserve the truth, and neighbors deserve privacy."',
+    MYSTERY_PRIVATE_RESPONSE: 'Selya says: "I wrote the second date after the last family crossed after midnight. I feared their names would be used to question their relief claim. Thank you for keeping them private."',
+    MYSTERY_RAMON_ACCOUNT: 'Ramon says: "I saw Selya carry the page, not prepare it. I let the neighbors draw a conclusion I had not earned. Niko made that copy."',
+    MYSTERY_NIKO_FOLLOWUP: 'Niko says: "I made the duplicate and let people believe Selya had done it alone. I was afraid a roster audit would expose the families we were trying to protect. After your choice, I corrected the public register without their names."',
   },
 };
