@@ -330,6 +330,20 @@ button { font: inherit; cursor: pointer; }
 
 /* Compact gameplay panels: keep primary controls near the top and details collapsible. */
 .right-rail { gap: 7px; }
+.rail-disclosure { border: 1px solid #d9d8cc; background: #faf9f2; }
+.rail-disclosure > summary { min-height: 34px; display: flex; align-items: center; padding: 0 10px; color: #526052; font-size: 9px; cursor: pointer; list-style: none; }
+.rail-disclosure > summary::before { content: "+"; width: 16px; color: #7b8e73; font: 10px "DM Mono", monospace; }
+.rail-disclosure[open] > summary::before { content: "−"; }
+.rail-disclosure > summary::-webkit-details-marker { display: none; }
+.rail-disclosure > .quest-panel,
+.rail-disclosure > .danger-panel,
+.rail-disclosure > .social-panel,
+.rail-disclosure > .store-panel,
+.rail-disclosure > .health-center-panel,
+.rail-disclosure > .employment-panel { border: 0; border-top: 1px solid #e8e7dc; }
+.rail-life,
+.rail-main-quest { order: -19; }
+.rail-main-quest + .rail-disclosure { order: -18; }
 .terminal-panel { order: -20; }
 .quest-panel { order: -10; }
 .terminal-panel { padding: 9px 10px 0; }

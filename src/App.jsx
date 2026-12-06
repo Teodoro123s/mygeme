@@ -681,7 +681,9 @@ VALUES ('COMPLETE_ERRAND', 1);`}</pre>
         </section>
 
         <aside className="right-rail">
-          <section className="quest-panel">
+          <details className="rail-disclosure rail-life">
+            <summary>Current life · background and opportunity</summary>
+            <section className="quest-panel">
             <div className="quest-heading">
               <div><div className="overline">CURRENT LIFE</div><h3>{currentBackground?.name ?? "Unknown background"}</h3></div>
             </div>
@@ -700,9 +702,12 @@ VALUES ('COMPLETE_ERRAND', 1);`}</pre>
 VALUES ('CHOOSE_BACKGROUND', ${background.id});`}</pre>
               </div>
             ))}
-          </section>
+            </section>
+          </details>
 
-          <section className="quest-panel">
+          <details className="rail-disclosure rail-main-quest" open>
+            <summary>Main quest · {gameState.quest.status}</summary>
+            <section className="quest-panel">
             <div className="quest-heading">
               <div className="quest-spark"><Sparkles size={17} /></div>
               <div><div className="overline">LOCAL STORY</div><h3>{gameState.quest.title}</h3></div>
@@ -725,9 +730,12 @@ VALUES ('CHOOSE_BACKGROUND', ${background.id});`}</pre>
                 </li>
               ))}
             </ol>
-          </section>
+            </section>
+          </details>
 
-          <section className="quest-panel mystery-panel">
+          <details className="rail-disclosure">
+            <summary>Optional mystery · {gameState.mystery.status}</summary>
+            <section className="quest-panel mystery-panel">
             <div className="quest-heading">
               <div><div className="overline">OPTIONAL INVESTIGATION</div><h3>The Barangay That Forgot</h3></div>
               <span className={`quest-badge ${gameState.mystery.status.toLowerCase()}`}>
@@ -777,9 +785,12 @@ VALUES ('CHOOSE_BACKGROUND', ${background.id});`}</pre>
                 </div>
               );
             })()}
-          </section>
+            </section>
+          </details>
 
-          <section className="quest-panel character-story-panel">
+          <details className="rail-disclosure">
+            <summary>Character stories · {characterStories.arcs.filter((arc) => arc.status === "ACTIVE").length} active</summary>
+            <section className="quest-panel character-story-panel">
             <div className="quest-heading">
               <div><div className="overline">OPTIONAL CHARACTER STORIES</div><h3>Residents' own paths</h3></div>
             </div>
@@ -860,52 +871,68 @@ VALUES ('ABANDON_CHARACTER_STORY', ${arc.arcId});`}</pre>
             {characterStories.arcs.length === 0 && (
               <p className="quest-description">Listen to residents' gossip to discover personal stories. Hidden story details are not shown here or in public SQL.</p>
             )}
-          </section>
+            </section>
+          </details>
 
-          <DangerPanel
-            danger={danger}
-            locationSafety={currentSafety}
-            safetyState={gameState.safety}
-            weatherId={gameState.weather}
-          />
+          <details className="rail-disclosure">
+            <summary>Safety · {danger.dangerLevel}</summary>
+            <DangerPanel
+              danger={danger}
+              locationSafety={currentSafety}
+              safetyState={gameState.safety}
+              weatherId={gameState.weather}
+            />
+          </details>
 
-          <SocialPanel
-            relationships={gameState.relationships}
-            residentIds={gameState.discoveries.residentIds}
-            gossipDiscoveries={gameState.gossipDiscoveries}
-          />
+          <details className="rail-disclosure">
+            <summary>Relationships · {gameState.gossipDiscoveries.length} gossip discovered</summary>
+            <SocialPanel
+              relationships={gameState.relationships}
+              residentIds={gameState.discoveries.residentIds}
+              gossipDiscoveries={gameState.gossipDiscoveries}
+            />
+          </details>
 
           {gameState.character.locationId === 2 && (
-            <StorePanel
-              inventory={gameState.inventory}
-              money={gameState.character.money}
-              minutes={gameState.minutes}
-              products={shopProducts}
-              result={result}
-              error={error}
-              storeInventory={gameState.storeInventory}
-            />
+            <details className="rail-disclosure">
+              <summary>Sari-Sari Store · trading</summary>
+              <StorePanel
+                inventory={gameState.inventory}
+                money={gameState.character.money}
+                minutes={gameState.minutes}
+                products={shopProducts}
+                result={result}
+                error={error}
+                storeInventory={gameState.storeInventory}
+              />
+            </details>
           )}
 
           {gameState.character.locationId === 10 && (
-            <MedicalPanel
-              money={gameState.character.money}
-              health={gameState.character.health}
-              energy={gameState.character.energy}
-              minutes={gameState.minutes}
-              illness={gameState.illness}
-              treatmentHistory={gameState.treatmentHistory}
-              treatments={medicalTreatments}
-              result={result}
-              error={error}
-            />
+            <details className="rail-disclosure">
+              <summary>Health Center · treatments</summary>
+              <MedicalPanel
+                money={gameState.character.money}
+                health={gameState.character.health}
+                energy={gameState.character.energy}
+                minutes={gameState.minutes}
+                illness={gameState.illness}
+                treatmentHistory={gameState.treatmentHistory}
+                treatments={medicalTreatments}
+                result={result}
+                error={error}
+              />
+            </details>
           )}
 
-          <EmploymentPanel
-            currentEmployment={gameState.currentEmployment}
-            employmentHistory={gameState.employmentHistory}
-            workSessions={gameState.workSessions}
-          />
+          <details className="rail-disclosure">
+            <summary>Employment · income</summary>
+            <EmploymentPanel
+              currentEmployment={gameState.currentEmployment}
+              employmentHistory={gameState.employmentHistory}
+              workSessions={gameState.workSessions}
+            />
+          </details>
 
           <section className="terminal-panel">
             <div className="terminal-title">
