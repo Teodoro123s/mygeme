@@ -7,7 +7,7 @@ export default function SqlEditor({ value, onChange, onCreateEditor }) {
   return (
     <CodeMirror
       value={value}
-      height="150px"
+      height="104px"
       extensions={extensions}
       onChange={onChange}
       onCreateEditor={(view) => {

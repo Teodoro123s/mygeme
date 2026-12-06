@@ -11,9 +11,15 @@ const localOrigin = new URL(
 
 async function submitSql(page, sql, { keyboard = false } = {}) {
   const editor = page.getByRole("textbox", { name: "SQL query editor" });
+  await page.getByRole("button", { name: "Clear" }).click();
   await editor.click();
-  await editor.press("Control+A");
+  const codeMirrorContent = page.locator(".cm-editor .cm-content");
+  await codeMirrorContent.waitFor({ state: "visible" });
+  await codeMirrorContent.focus();
+  await expect.poll(() => codeMirrorContent.evaluate((element) =>
+    document.activeElement === element)).toBe(true);
   await page.keyboard.type(sql);
+  await expect(codeMirrorContent).toContainText(sql.split("\n")[0]);
   await page.waitForTimeout(50);
   const executionCompleted = page.evaluate(() => new Promise((resolve, reject) => {
     const button = document.querySelector(".execute-button");

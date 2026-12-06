@@ -271,6 +271,11 @@ button { font: inherit; cursor: pointer; }
 .terminal-title .overline { margin-bottom: 2px; font-size: 8px; }
 .engine-pill { margin-left: auto; padding: 4px 6px; border: 1px solid #dfe0d4; color: #7c8676; font: 8px "DM Mono", monospace; }
 .terminal-hint { margin: 8px 0; color: #82887c; font-size: 9px; line-height: 1.4; }
+.query-coach { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 10px; border: 1px solid #dde2d2; border-left: 3px solid #8ba27d; padding: 8px 9px; background: #edf2e7; }
+.query-coach > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.query-coach span { color: #75866e; font: 8px "DM Mono", monospace; text-transform: uppercase; }
+.query-coach strong { color: #4f6250; font-size: 9px; line-height: 1.4; }
+.query-coach button { flex: 0 0 auto; border: 1px solid #bccaaa; padding: 5px 7px; color: #52664f; background: #fafbf6; font-size: 8px; }
 .table-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
 .table-tags span { padding: 3px 5px; border: 1px solid #e2e2d7; color: #788674; background: #f3f4eb; font: 8px "DM Mono", monospace; }
 .world-status-examples { margin: 0 0 10px; color: #75816f; font-size: 9px; }
@@ -305,7 +310,10 @@ button { font: inherit; cursor: pointer; }
 .success-indicator { color: #708966; font-size: 8px; font-weight: 400; }.error-indicator { color: #b36051; font-size: 8px; font-weight: 400; }
 .output-body { max-height: 174px; min-height: 47px; overflow: auto; }
 .output-empty { margin: 13px 9px; color: #9a9e93; font-size: 9px; }
-.output-error { margin: 0; padding: 9px; color: #a74f43; font: 9px/1.5 "DM Mono", monospace; }
+.output-error { margin: 0; padding: 9px; color: #a74f43; font-size: 9px; line-height: 1.5; }
+.output-error strong { display: block; color: #5f6c5b; font: 600 9px "DM Mono", monospace; }
+.output-error p { margin: 5px 0; color: #7d604f; }
+.output-error small { display: block; color: #9a7467; font: 8px/1.5 "DM Mono", monospace; }
 .dialogue-output { margin: 0; padding: 9px; color: #536e4c; font-size: 10px; line-height: 1.5; }
 .result-table-wrap { overflow: auto; }
 .result-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 9px; }
@@ -319,6 +327,79 @@ button { font: inherit; cursor: pointer; }
 .database-status { height: 29px; display: flex; justify-content: space-between; align-items: center; gap: 8px; color: #9a9e92; font: 7px "DM Mono", monospace; }
 .database-status span:first-child { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; color: #75846f; }
 .database-status span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Compact gameplay panels: keep primary controls near the top and details collapsible. */
+.right-rail { gap: 7px; }
+.terminal-panel { order: -20; }
+.quest-panel { order: -10; }
+.terminal-panel { padding: 9px 10px 0; }
+.terminal-title { min-height: 27px; }
+.terminal-icon { width: 27px; height: 27px; }
+.terminal-hint { margin: 5px 0; }
+.query-coach { margin: 5px 0 7px; padding: 5px 7px; }
+.query-coach strong { font-size: 8px; }
+.table-tags { max-height: 28px; overflow-y: auto; margin-bottom: 5px; }
+.table-tags span { padding: 2px 4px; }
+.world-status-examples { margin-bottom: 6px; }
+.world-status-examples pre { max-height: 68px; margin-top: 4px; padding: 6px; }
+.editor-label { padding: 4px 7px; }
+.sql-editor-fallback { height: 104px; }
+.terminal-panel .cm-scroller { max-height: 104px; }
+.terminal-panel .cm-content { padding: 4px 0; }
+.editor-tools { gap: 4px; padding: 4px 0; }
+.editor-tools button { padding: 3px 5px; }
+.execute-button { height: 28px; }
+.query-output { margin-top: 6px; }
+.output-body { max-height: 110px; min-height: 38px; }
+.output-empty { margin: 9px; }
+.history-row { min-height: 27px; }
+.database-status { height: 24px; }
+
+.quest-panel { padding: 8px 10px 7px; }
+.quest-description { margin: 6px 0; line-height: 1.35; }
+.quest-next { padding: 4px 7px; }
+.objective-list { gap: 3px; margin-top: 6px; }
+.objective-list li { font-size: 8px; }
+.objective-list li > span { width: 16px; height: 16px; }
+.mystery-panel,
+.character-story-panel { max-height: 220px; overflow-y: auto; }
+.mystery-panel .quest-description,
+.character-story-panel .quest-description { margin: 5px 0; }
+.character-story-panel pre,
+.mystery-panel pre { max-height: 58px; overflow: auto; margin: 4px 0; padding: 6px; }
+
+.danger-panel,
+.social-panel,
+.store-panel,
+.health-center-panel,
+.employment-panel { padding: 8px 10px 7px; }
+.danger-status,
+.store-intro,
+.health-center-status,
+.employment-rules,
+.employment-stats,
+.social-empty,
+.rumor-entry p { margin-top: 5px; }
+.social-list,
+.rumor-list { margin-top: 5px; }
+.social-resident,
+.rumor-entry { padding: 4px 0; }
+.store-table td,
+.store-table th,
+.health-center-table td,
+.health-center-table th,
+.jobs-table td,
+.jobs-table th { padding-top: 4px; padding-bottom: 4px; }
+.employment-stats { margin-top: 6px; }
+.employment-stats > div { padding: 5px; }
+.store-examples,
+.health-center-examples,
+.treatment-history,
+.employment-history,
+.employment-examples,
+.social-examples,
+.danger-examples { padding-top: 5px; }
+
 .resident-chip { display: flex; align-items: center; gap: 6px; min-height: 27px; padding: 0 2px; color: #7b8776; font-size: 9px; }
 .resident-chip svg { color: #a88b58; }
 .resident-names { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #969b8d; font: 8px "DM Mono", monospace; }

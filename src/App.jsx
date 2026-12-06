@@ -93,11 +93,72 @@ function objectiveState(quest) {
   return quest.objectives.find((objective) => !objective.complete)?.description ?? "Follow the clues.";
 }
 
+function getQuestCoaching(quest) {
+  if (quest.status === "available") {
+    return {
+      label: "Your next step",
+      tip: "Go to the Sari-Sari Store and talk to Aling Maria.",
+      query: "SELECT id, name, occupation\nFROM residents\nWHERE location_id = 2;",
+    };
+  }
+  if (quest.status === "completed") {
+    return {
+      label: "Quest completed",
+      tip: "You can continue exploring, work, shop, or start another story.",
+      query: "SELECT * FROM quests;",
+    };
+  }
+  const stageTips = [
+    { tip: "Ask Aling Maria about the missing package.", query: "SELECT id, prompt\nFROM dialogue_options\nWHERE resident_id = 1;" },
+    { tip: "Travel to the Plaza and investigate the muddy receipt.", query: "SELECT id, name, location_type\nFROM locations;" },
+    { tip: "Talk to Jun at the Plaza, then ask about the package route.", query: "SELECT id, name, occupation\nFROM residents\nWHERE location_id = 5;" },
+    { tip: "Travel to the School and investigate the delivery.", query: "SELECT id, name, location_type\nFROM locations;" },
+  ];
+  const stage = stageTips[quest.stage] ?? stageTips[0];
+  return { label: "Quest clue", tip: stage.tip, query: stage.query };
+}
+
+function getFriendlyQueryError(error) {
+  if (!error) return null;
+  if (/Talk to Aling Maria/i.test(error)) {
+    return "First use TALK with resident ID 1 while Maria is at the store.";
+  }
+  if (/dialogue option|Talk to the resident/i.test(error)) {
+    return "Run DIALOGUE only after TALK, and use an ID shown in dialogue_options.";
+  }
+  if (/investigat/i.test(error) && /location|correct location/i.test(error)) {
+    return "Travel to the clue's location before using INVESTIGATE.";
+  }
+  if (/Ask Aling Maria|muddy receipt|Jun|Ask Jun/i.test(error)) {
+    return "Finish the quest in order: Maria's clue, the Plaza receipt, Jun, then the School.";
+  }
+  if (/current location|no longer available|resident/i.test(error)) {
+    return "The resident may follow a schedule. Check resident_status, then travel to their current location.";
+  }
+  if (/energy/i.test(error)) {
+    return "You need more energy. Eat food or sleep before trying this action.";
+  }
+  if (/money|pesos|price/i.test(error)) {
+    return "Check your balance and shop_inventory, or choose an activity that earns money.";
+  }
+  if (/business|open/i.test(error)) {
+    return "Check business_status or world_clock. The place may be closed at this time.";
+  }
+  if (/target ID|action type|one supported action|player_actions/i.test(error)) {
+    return "Use an INSERT statement, a quoted action name, and a numeric target ID from a matching public table.";
+  }
+  if (/Only SELECT/i.test(error)) {
+    return "Try a SELECT query to inspect public records, or an INSERT INTO player_actions statement to act.";
+  }
+  return "Check the required location, schedule, target ID, and resources, then try the action again.";
+}
+
 export default function App() {
   const mountRef = useRef(null);
   const gameRef = useRef(null);
   const locationIdRef = useRef(null);
   const editorLoadRef = useRef(null);
+  const sqlEditorViewRef = useRef(null);
   const gameState = useGameStore((store) => store.gameState);
   const gameStateRef = useRef(gameState);
   const setGameState = useGameStore((store) => store.setGameState);
@@ -137,6 +198,7 @@ export default function App() {
   const currentSafety = getLocationSafety(gameState.character.locationId);
   const mysteryObjectives = getMysteryObjectivesProjection(gameState);
   const characterStories = getCharacterStoryProjection(gameState);
+  const questCoaching = getQuestCoaching(gameState.quest);
 
   locationIdRef.current = gameState.character.locationId;
   gameStateRef.current = gameState;
@@ -325,6 +387,18 @@ export default function App() {
     setError("");
     setResult(null);
   };
+
+  function clearQuery() {
+    const view = sqlEditorViewRef.current;
+    if (view) {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "" },
+      });
+    }
+    setQuery("");
+    setResult(null);
+    setError("");
+  }
 
   async function saveNow() {
     if (operationRef.current) return;
@@ -840,6 +914,13 @@ VALUES ('ABANDON_CHARACTER_STORY', ${arc.arcId});`}</pre>
               <span className="engine-pill">SQLite · WASM</span>
             </div>
             <p className="terminal-hint">Read public records or submit a validated action. SQL is the only way to play.</p>
+            <section className="query-coach" aria-label="Query tip">
+              <div>
+                <span>{questCoaching.label}</span>
+                <strong>{questCoaching.tip}</strong>
+              </div>
+              <button type="button" onClick={() => insertQuery(questCoaching.query)}>Try this query</button>
+            </section>
             <div className="table-tags">
               {["locations", "residents", "resident_status", "world_clock", "weather_status", "weather_activity_status", "business_status", "location_safety", "available_hiding_places", "encounter_status", "encounter_history", "community_events", "community_event_activities", "community_event_roster", "my_event_history", "dialogue_options", "my_relationships", "available_gossip", "my_gossip", "clues", "quests", "quest_objectives", "mystery_status", "mystery_objectives", "my_mystery_evidence", "available_mystery_leads", "available_mystery_revelation_leads", "my_mystery_revelations", "my_mystery_consequences", "available_mystery_trust_actions", "available_mystery_connections", "available_mystery_decisions", "my_mystery_decisions", "available_mystery_endings", "my_mystery_ending", "available_mystery_epilogue", "my_mystery_epilogue", "available_character_arcs", "my_character_arcs", "my_character_arc_objectives", "available_character_arc_objectives", "my_character_arc_evidence", "available_character_arc_evidence", "available_character_arc_decisions", "my_character_arc_history", "available_fishing_spots", "my_fishing_history", "available_recipes", "my_cooking_history", "available_errands", "my_errand_history", "player_status", "conversation_history", "shop_inventory", "inventory", "available_jobs", "food_items", "available_treatments", "rest_locations", "life_backgrounds", "available_life_backgrounds", "current_life", "life_opportunities", "my_life_statistics", "my_archived_lives", "my_archived_life_decisions", "lifetime_statistics"].map((name) => <span key={name}>{name}</span>)}
             </div>
@@ -1008,7 +1089,10 @@ VALUES ('VERIFY_RUMOR', 6);`}</pre>
                 <SqlEditor
                   value={query}
                   onChange={setQuery}
-                  onCreateEditor={(view) => view.focus()}
+                  onCreateEditor={(view) => {
+                    sqlEditorViewRef.current = view;
+                    view.focus();
+                  }}
                 />
               ) : (
                 <textarea
@@ -1023,7 +1107,10 @@ VALUES ('VERIFY_RUMOR', 6);`}</pre>
               {sqlEditorLoading && <p className="editor-load-status" role="status">Loading syntax highlighting…</p>}
               {sqlEditorError && <p className="editor-load-error" role="alert">{sqlEditorError}</p>}
               <div className="editor-tools">
-                <button type="button" onClick={() => { setQuery(""); setResult(null); setError(""); }}>Clear</button>
+                <button type="button" onClick={clearQuery}>Clear</button>
+                <button type="button" onClick={() => insertQuery(`SELECT day, time_text, period\nFROM world_clock;`)}>World time</button>
+                <button type="button" onClick={() => insertQuery(`SELECT * FROM quests;\n`)}>Quests</button>
+                <button type="button" onClick={() => insertQuery(`SELECT * FROM inventory;`)}>My inventory</button>
                 <button type="button" onClick={() => insertQuery(`SELECT id, name, occupation\nFROM residents\nWHERE location_id = ${gameState.character.locationId};`)}>Residents here</button>
                 <button type="button" onClick={() => insertQuery(`SELECT id, prompt\nFROM dialogue_options\nWHERE resident_id = ${gameState.activeConversation ?? -1};`)}>Dialogue options</button>
                 <button type="button" onClick={() => insertQuery(`SELECT id, name, location_type\nFROM locations;`)}>Locations</button>
@@ -1040,7 +1127,13 @@ VALUES ('VERIFY_RUMOR', 6);`}</pre>
                 {error && <b className="error-indicator" role="alert">ERROR</b>}
               </div>
               <div className="output-body">
-                {error ? <p className="output-error" role="alert">{error}</p> : result?.type === "action" ? (
+                {error ? (
+                  <div className="output-error" role="alert">
+                    <strong>What to try next</strong>
+                    <p>{getFriendlyQueryError(error)}</p>
+                    <small>{error}</small>
+                  </div>
+                ) : result?.type === "action" ? (
                   <p className="dialogue-output" role="status">{result.message}</p>
                 ) : result?.type === "query" ? (
                   <QueryTables tables={result.tables} />
