@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import packageMetadata from "../package.json";
 import {
   CloudLightning,
   CloudRain,
@@ -78,6 +79,7 @@ const weatherIcons = {
   RAINY: CloudRain,
   STORMY: CloudLightning,
 };
+const releaseBuildId = import.meta.env.VITE_BUILD_ID || "local";
 
 function formatTime(minutes) {
   const hour = Math.floor(minutes / 60) % 24;
@@ -1061,7 +1063,7 @@ VALUES ('VERIFY_RUMOR', 6);`}</pre>
       </div>
 
       <footer className="game-footer">
-        <span>SQL BARANGAY: LIFE BY QUERY</span>
+        <span>SQL BARANGAY: LIFE BY QUERY · v{packageMetadata.version} · BUILD {releaseBuildId}</span>
         <span>Every query shapes your life. Every decision changes your world.</span>
         <span><Save size={12} /> INDEXEDDB SAVE · {saveState}</span>
       </footer>

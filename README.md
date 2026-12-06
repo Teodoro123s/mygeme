@@ -4,6 +4,8 @@ A browser-based, client-side single-player barangay life simulation. SQL is the 
 
 ## Run locally
 
+Use Node.js 20 LTS and npm 10 or newer.
+
 ```sh
 npm install
 npm run dev
@@ -16,6 +18,42 @@ npm test
 ```
 
 Create a production build with `npm run build` and serve it locally with `npm run preview`.
+
+## Static deployment
+
+The project is a static Vite application and does not require a server, hosted database, account system, or API for core gameplay. GitHub Pages is the prepared deployment target. The repository includes a manually triggered GitHub Actions workflow; it does not deploy on push. In repository settings, choose **Settings → Pages → Build and deployment → GitHub Actions**, then run **Deploy to GitHub Pages** from the Actions tab when you are ready to publish. Do not run that workflow unless you intend to deploy the current commit.
+
+The workflow builds for the repository subpath (`/mygeme/`) and stamps the footer with the commit SHA. For a local GitHub Pages-path preview in PowerShell:
+
+```powershell
+$env:GITHUB_PAGES = "true"
+$env:VITE_BUILD_ID = "local-preview"
+npm run build
+npm run preview -- --host 127.0.0.1 --port 5297 --strictPort
+```
+
+In another terminal, open `http://127.0.0.1:5297/mygeme/`. For the default root-path build, use `npm run build` and `npm run preview` instead. There is no client-side router, so no SPA route-rewrite rule is required. The checked-in workflow is manual only; public deployment has not been authorized or performed as part of this phase.
+
+## Local save expectations
+
+Progress is stored in IndexedDB for the active browser origin. Saves are not synced between browsers or devices. Clearing site/browser data can remove progress; private browsing may not retain it. Changing host, scheme, or port changes the origin and will not automatically transfer saves. Browser developer tools can inspect or modify local JavaScript and saved data; the SQL validation boundary is a gameplay rule, not a tamper-proof security boundary. Do not store passwords, API keys, or other secrets in this client application. There is no save export/import feature.
+
+## Automated validation
+
+Run the unit and integration suite:
+
+```sh
+npm test
+```
+
+Install browser binaries once, then run the browser acceptance journey:
+
+```sh
+npx playwright install chrome msedge firefox
+npm run test:e2e
+```
+
+The acceptance suite starts an isolated production preview on port `5297`, uses one clean browser context per run, executes real SQL in the application, tests worker recovery and save/restore, and runs axe-core. Individual projects may be run with `npm run test:e2e -- --project=chrome`, `edge`, or `firefox`. Release evidence is documented in `docs/PHASE-4-1-RELEASE-VALIDATION.md`.
 
 ## Play
 

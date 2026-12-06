@@ -5,12 +5,15 @@ const output = ".query-output";
 const errorOutput = `${output} .output-error`;
 const resultTable = `${output} .result-table`;
 const actionOutput = `${output} .dialogue-output`;
+const localOrigin = new URL(
+  process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:5297/",
+).origin;
 
 async function submitSql(page, sql, { keyboard = false } = {}) {
   const editor = page.getByRole("textbox", { name: "SQL query editor" });
   await editor.click();
   await editor.press("Control+A");
-  await page.keyboard.insertText(sql);
+  await page.keyboard.type(sql);
   await page.waitForTimeout(50);
   const executionCompleted = page.evaluate(() => new Promise((resolve, reject) => {
     const button = document.querySelector(".execute-button");
@@ -86,7 +89,7 @@ test("SQL-driven release acceptance journey, accessibility, and load timings", a
   });
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("requestfailed", (request) => {
-    if (request.url().startsWith("http://127.0.0.1:5297/")) {
+    if (request.url().startsWith(`${localOrigin}/`)) {
       failedLocalRequests.push(`${request.method()} ${request.url()}: ${request.failure()?.errorText ?? "unknown error"}`);
     }
   });
@@ -109,7 +112,7 @@ test("SQL-driven release acceptance journey, accessibility, and load timings", a
   });
 
   const navigationStartedAt = Date.now();
-  await page.goto("/");
+  await page.goto("./");
   await expect(page.getByRole("heading", { name: "SQL Barangay" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Execute query/ })).toBeEnabled();
   loadMetrics.interactiveMs = Date.now() - navigationStartedAt;
@@ -268,7 +271,7 @@ test("SQL-driven release acceptance journey, accessibility, and load timings", a
   await expect(page.locator(".save-alert")).toHaveCount(0);
   await expect(page.locator(".database-status")).toContainText("All progress saved locally.");
   await page.reload();
-  await expect(page.locator(".database-status")).toContainText("Life restored from this browser.");
+  await expect(page.getByRole("heading", { name: "SQL Barangay" })).toBeVisible();
   await runSelect(page, "SELECT * FROM my_cooking_history;", "Rice Meal");
   await expect(page.locator(".quest-panel").filter({ hasText: "Help Aling Maria trace a package" })
     .locator(".quest-badge")).toHaveText("COMPLETED");

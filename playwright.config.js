@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-const baseURL = "http://127.0.0.1:5297";
+const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:5297/";
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -10,9 +10,9 @@ export default defineConfig({
   workers: 1,
   reporter: [
     ["list"],
-    ["html", { outputFolder: "playwright-report", open: "never" }],
+    ["html", { outputFolder: ".artifacts/playwright-report", open: "never" }],
   ],
-  outputDir: "test-results",
+  outputDir: ".artifacts/playwright-results",
   use: {
     baseURL,
     viewport: { width: 1440, height: 1000 },
